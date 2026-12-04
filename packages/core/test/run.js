@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const files = ['selftest.js', 'listening.js', 'store.js', 'transports.js', 'start-script.js', 'session.js', 'install.js']
+const files = ['selftest.js', 'listening.js', 'store.js', 'transports.js', 'start-script.js', 'session.js', 'ssh2-transport.js', 'install.js']
 
 let failed = 0
 for (const file of files) {

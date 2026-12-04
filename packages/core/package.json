@@ -15,5 +15,8 @@
   "scripts": {
     "test": "node test/run.js"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  }
 }

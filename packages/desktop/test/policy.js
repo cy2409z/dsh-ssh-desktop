@@ -115,6 +115,13 @@ check('a 401 after a working session re-reads the log instead of reusing a stale
   assert.deepEqual(nextAuthStep('done', 401), { stage: 'log', action: 'reread-log' })
 })
 
+check('link-only mode never claims to re-read a log it does not own', () => {
+  assert.deepEqual(nextAuthStep('base', 401, 'attach'), { stage: 'token', action: 'load-token' })
+  assert.deepEqual(nextAuthStep('token', 401, 'attach'), { stage: 'failed', action: 'failed' })
+  assert.deepEqual(nextAuthStep('done', 401, 'attach'), { stage: 'failed', action: 'failed' })
+  assert.deepEqual(nextAuthStep('token', 200, 'attach'), { stage: 'done', action: 'none' })
+})
+
 check('a non-401 error page is not an auth problem', () => {
   assert.deepEqual(nextAuthStep('base', 502), { stage: 'done', action: 'none' })
 })

@@ -24,7 +24,10 @@ const PHASE_LABEL = {
   retrying: '重连中',
 }
 const BUSY_PHASES = new Set(['connecting', 'starting', 'stopping'])
-const FIELDS = ['name', 'target', 'remoteProfile', 'remoteWorkspace', 'remotePort', 'localPort', 'closePolicy']
+const FIELDS = [
+  'name', 'target', 'auth', 'host', 'sshPort', 'sshUser', 'mode',
+  'remoteProfile', 'remoteWorkspace', 'remotePort', 'localPort', 'closePolicy',
+]
 /** The pseudo-selection for a server not saved yet. */
 const NEW = ''
 
@@ -246,12 +249,17 @@ function select(id) {
 function render() {
   renderServers()
   const isNew = selected === NEW
-  for (const tab of document.querySelectorAll('.tab')) tab.hidden = isNew && tab.dataset.page !== 'settings'
+  const { config, session } = current()
+  const attach = config?.mode === 'attach'
+  for (const tab of document.querySelectorAll('.tab')) {
+    const install = tab.dataset.page === 'install'
+    tab.hidden = (isNew && tab.dataset.page !== 'settings') || (attach && install)
+  }
+  if (attach && page === 'install') showPage('session')
   $('settings-heading').textContent = isNew ? '添加服务器' : '连接设置'
   $('danger-zone').hidden = isNew
   $('btn-save').textContent = isNew ? '添加' : '保存'
 
-  const { config, session } = current()
   const phase = phaseOf(session)
   const busy = busyFor(config?.id ?? selected)
   const isBusy = BUSY_PHASES.has(phase) || busy !== ''
@@ -260,19 +268,28 @@ function render() {
   $('session-name').textContent = config?.name ?? ''
   const chip = $('chip')
   chip.dataset.phase = phase
-  chip.textContent = PHASE_LABEL[phase] ?? phase
+  chip.textContent = attach && phase === 'starting' ? '建立隧道' : PHASE_LABEL[phase] ?? phase
 
   $('destination').textContent = config === undefined
     ? ''
-    : `${config.target}${session?.destination ? ` → ${session.destination.text}` : ''} · 本机 127.0.0.1:${session?.localPort ?? config.localPort} → 远端 ${config.remotePort}`
+    : attach
+      ? `${config.auth === 'password' ? `${config.sshUser}@${config.host}:${config.sshPort}` : config.target}` +
+        ` · 本机 127.0.0.1:${session?.localPort ?? config.localPort} → 已有 DSH ${config.remotePort}`
+      : `${config.target}${session?.destination ? ` → ${session.destination.text}` : ''} · 本机 127.0.0.1:${session?.localPort ?? config.localPort} → 远端 ${config.remotePort}`
   $('message').textContent = config === undefined
-    ? '先在「连接设置」里填写 ssh 别名和远端工作区，保存后即可连接。'
+    ? '先在「连接设置」里填写登录方式、主机和远端端口，保存后即可连接。'
     : session?.message ?? ''
 
   renderExtra(session, phase)
 
   const hasConfig = config !== undefined
   const ready = session?.phase === 'ready'
+  // A link-only connection is not this app's to stop or restart.
+  $('row-restart').hidden = attach
+  $('row-stop').hidden = attach
+  $('row-connect').querySelector('.row-desc').textContent = attach
+    ? '只建立 SSH 隧道并打开服务器上已有的 DSH，不启动、停止或重启它。'
+    : '经系统 ssh 启动或复用服务器上的 DSH，就绪后在窗口里打开。首次启动约需 1–3 分钟。'
   $('btn-connect').disabled = !hasConfig || isBusy || ready || session?.installing === true
   $('btn-connect').classList.toggle('primary', !ready)
   $('btn-connect').textContent = busy === 'connect' ? '连接中…' : ready ? '已连接' : '连接'
@@ -300,7 +317,12 @@ function renderExtra(session, phase) {
     lines.push(el('p', { className: 'hint' }, `连接已断开，${seconds} 秒后第 ${session.retryAttempt} 次重连。服务器上的 DSH 通常仍在运行，重连会直接复用它。`))
   }
   if (BUSY_PHASES.has(phase) && phase !== 'stopping') {
-    lines.push(el('p', { className: 'hint' }, '首次启动通常要 1–3 分钟：远端把启动链接写进日志前有缓冲。请不要中断。'))
+    lines.push(el('p', { className: 'hint' }, session.mode === 'attach'
+      ? '正在建立 SSH 隧道并连接已有的 DSH，不会在服务器上启动新进程。'
+      : '首次启动通常要 1–3 分钟：远端把启动链接写进日志前有缓冲。请不要中断。'))
+  }
+  if (session.phase === 'ready' && session.mode === 'attach') {
+    lines.push(el('p', { className: 'hint' }, '只链接到服务器上已有的 DSH：本应用不会停止或重启它。'))
   }
   // "Stop on exit" only survives a crash with the server plugin's lease; say so
   // when that net is missing rather than let the setting promise too much.
@@ -308,7 +330,7 @@ function renderExtra(session, phase) {
     lines.push(el('p', { className: 'hint' },
       '退出时会停止远端；但服务器插件未就绪，若本应用被强制结束，远端不会自动停止。'))
   }
-  if (session.phase === 'ready' && session.reused) {
+  if (session.phase === 'ready' && session.reused && session.mode !== 'attach') {
     lines.push(el('p', { className: 'hint' }, '复用了服务器上已在运行的 DSH。'))
   }
   if (session.phase === 'error' && /dsh` command was not found/.test(session.message ?? '')) {
@@ -316,7 +338,9 @@ function renderExtra(session, phase) {
   }
   if (session.window?.authFailed) {
     lines.push(el('div', { className: 'banner', 'data-kind': 'warn' },
-      '远端要求重新登录，但它的日志里没有可用的启动链接（可能不是由本应用启动的）。点「重启远端」换一个新进程即可。'))
+      session.mode === 'attach'
+        ? 'DSH 拒绝了登录令牌。请在「连接设置」里更新该实例启动链接中的令牌，然后重新连接。'
+        : '远端要求重新登录，但它的日志里没有可用的启动链接（可能不是由本应用启动的）。点「重启远端」换一个新进程即可。'))
   }
   box.append(...lines)
 }
@@ -327,6 +351,9 @@ function renderExtra(session, phase) {
  * @returns {{ text: string, ok: boolean | undefined }}
  */
 function describeLink(session) {
+  if (session?.mode === 'attach') {
+    return { text: '只链接模式：不加载服务器插件（无任务通知/VS Code 按钮）', ok: undefined }
+  }
   const link = session?.link
   if (link === undefined || session.phase !== 'ready') return { text: '连接后显示', ok: undefined }
   switch (link.status) {
@@ -356,6 +383,22 @@ function renderFacts(config, session) {
     el('div', { className: 'row-value' }, value))
   if (config === undefined) {
     $('facts').replaceChildren()
+    return
+  }
+  if (config.mode === 'attach') {
+    const target = config.auth === 'password'
+      ? `${config.sshUser}@${config.host}:${config.sshPort}`
+      : config.target
+    const rows = [
+      row('ssh 目标', el('span', { className: 'mono' }, target)),
+      row('连接方式', el('span', {}, '只链接：不探测、不启动、不停止远端')),
+      row('远端端口', el('span', { className: 'mono' }, String(config.remotePort))),
+      row('登录令牌', session?.hasToken === true
+        ? el('span', { className: 'good' }, '已保存（加密）')
+        : el('span', { className: 'bad' }, '未填写；连接前请在「连接设置」里填入')),
+      row('服务器插件', el('span', { className: 'hint' }, '不加载（只链接模式）')),
+    ]
+    $('facts').replaceChildren(...rows)
     return
   }
   const destination = session?.destination
@@ -520,14 +563,34 @@ function renderLog(lines) {
 function seedForm() {
   if (state === null || seededFor === selected) return
   seededFor = selected
-  const { config } = current()
+  const { config, session } = current()
   const port = state.freePort ?? 3080
-  const values = config ?? { remoteProfile: 'web', remotePort: port, localPort: port, closePolicy: 'keep' }
+  const values = config ?? { auth: 'password', mode: 'managed', remoteProfile: 'web', remotePort: port, localPort: port, closePolicy: 'keep' }
   for (const name of FIELDS) {
     const input = form.elements.namedItem(name)
     if (input !== null) input.value = values[name] === undefined ? '' : String(values[name])
   }
+  // Secrets are never seeded back into the page: only whether one is stored.
+  const token = form.elements.namedItem('attachToken')
+  const password = form.elements.namedItem('sshPassword')
+  if (token !== null) {
+    token.value = ''
+    token.placeholder = session?.hasToken === true ? '已保存（留空保持不变）' : '粘贴启动链接里的 ?token='
+  }
+  if (password !== null) {
+    password.value = ''
+    password.placeholder = session?.hasPassword === true ? '已保存（留空保持不变）' : ''
+  }
   refreshPickers()
+  updateFormVisibility()
+}
+
+/** Show only the rows the selected login and connection mode use. */
+function updateFormVisibility() {
+  const mode = form.elements.namedItem('mode')?.value || 'managed'
+  const auth = form.elements.namedItem('auth')?.value || 'system'
+  for (const node of form.querySelectorAll('[data-mode]')) node.hidden = node.dataset.mode !== mode
+  for (const node of form.querySelectorAll('[data-auth]')) node.hidden = node.dataset.auth !== auth
 }
 
 function applyState(next) {
@@ -607,10 +670,24 @@ $('btn-export').addEventListener('click', () => {
 $('btn-inspect').addEventListener('click', () => { void inspect() })
 $('btn-add').addEventListener('click', () => { select(NEW) })
 
+// Switching login or connection mode changes which rows apply.
+for (const name of ['mode', 'auth']) {
+  form.elements.namedItem(name)?.addEventListener('change', () => {
+    updateFormVisibility()
+    refreshPickers()
+  })
+}
+
 $('btn-save').addEventListener('click', () => {
   const isNew = selected === NEW
   const record = { id: isNew ? '' : idOf() ?? '' }
   for (const name of FIELDS) record[name] = form.elements.namedItem(name).value
+  // Secrets are sent once, only when the user typed something: an empty field
+  // means "keep the stored one". The page never reads them back.
+  const tokenInput = form.elements.namedItem('attachToken')
+  const passwordInput = form.elements.namedItem('sshPassword')
+  if (tokenInput !== null && tokenInput.value.trim() !== '') record.attachToken = tokenInput.value.trim()
+  if (passwordInput !== null && passwordInput.value !== '') record.sshPassword = passwordInput.value
   void run('save', () => api.save(record)).then((reply) => {
     if (!reply.ok) {
       $('save-note').textContent = ''
@@ -618,6 +695,15 @@ $('btn-save').addEventListener('click', () => {
       return
     }
     const saved = reply.result
+    const flags = reply.state?.sessions?.[saved.id]
+    if (tokenInput !== null) {
+      tokenInput.value = ''
+      tokenInput.placeholder = flags?.hasToken === true ? '已保存（留空保持不变）' : '粘贴启动链接里的 ?token='
+    }
+    if (passwordInput !== null) {
+      passwordInput.value = ''
+      passwordInput.placeholder = flags?.hasPassword === true ? '已保存（留空保持不变）' : ''
+    }
     if (isNew) {
       selected = saved.id
       seededFor = null
@@ -626,8 +712,9 @@ $('btn-save').addEventListener('click', () => {
       render()
       return
     }
-    for (const name of FIELDS) form.elements.namedItem(name).value = String(saved[name])
+    for (const name of FIELDS) form.elements.namedItem(name).value = String(saved[name] ?? '')
     refreshPickers()
+    updateFormVisibility()
     $('save-note').textContent = current().session?.phase === 'ready' ? '已保存（连接参数变了会先断开）' : '已保存'
     setTimeout(() => { $('save-note').textContent = '' }, 4000)
   })

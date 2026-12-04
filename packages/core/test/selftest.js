@@ -36,6 +36,9 @@ test('normalize keeps an explicit differing localPort', () => {
 })
 
 test('normalize drops credential fields from an older record shape', () => {
+  // `host`/`sshPort`/`sshUser` are legitimate now (password auth); the old
+  // `password`/`passphrase`/`keyPath`/`user`/`authKind` shapes must not survive,
+  // because nothing secret belongs in connections.json.
   const c = normalize({
     target: 'devbox',
     password: 'hunter2',
@@ -43,15 +46,31 @@ test('normalize drops credential fields from an older record shape', () => {
     keyPath: '~/.ssh/id',
     identityFile: '~/.ssh/id',
     transport: 'ssh2',
-    host: 'h',
     user: 'u',
     authKind: 'password',
     agentForward: true,
   })
-  for (const key of ['password', 'passphrase', 'keyPath', 'identityFile', 'transport', 'host', 'user', 'authKind', 'agentForward']) {
+  for (const key of ['password', 'passphrase', 'keyPath', 'identityFile', 'transport', 'user', 'authKind', 'agentForward']) {
     assert.equal(key in c, false, `${key} must not survive normalization`)
   }
   assert.equal(JSON.stringify(c).includes('hunter2'), false)
+})
+
+test('link-only needs no workspace or profile, and pins the local port', () => {
+  const c = normalize({ mode: 'attach', target: 'devbox', remotePort: 3080, remoteWorkspace: '', remoteProfile: 'desktop' })
+  assert.equal(validate(c), undefined)
+  assert.equal(c.mode, 'attach')
+  assert.equal(c.localPort, 3080)
+})
+
+test('password auth needs a host and a user, and survives normalization', () => {
+  assert.match(validate(normalize({ auth: 'password' })), /host/)
+  assert.match(validate(normalize({ auth: 'password', host: '192.168.1.5' })), /user/)
+  const c = normalize({ auth: 'password', host: '192.168.1.5', sshUser: 'dev', sshPort: '2222', mode: 'attach' })
+  assert.equal(validate(c), undefined)
+  assert.equal(c.sshPort, 2222)
+  assert.equal(c.host, '192.168.1.5')
+  assert.equal(c.sshUser, 'dev')
 })
 
 test('normalize defaults closePolicy to keep and accepts only stop otherwise', () => {

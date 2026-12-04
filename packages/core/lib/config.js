@@ -31,10 +31,32 @@ export const STORE_FILE = 'connections.json'
  */
 
 /**
+ * How this desktop relates to the DSH on the server.
+ * - `managed`: the app starts or reuses a harness it owns, and may stop it.
+ * - `attach`: link to a DSH someone else keeps running (systemd, a terminal).
+ *   The app only opens the tunnel: it never starts, stops or restarts it, never
+ *   probes the remote environment, and never reads its log.
+ * @typedef {'managed' | 'attach'} ConnectionMode
+ */
+
+/**
+ * How the SSH connection authenticates.
+ * - `system`: the system `ssh` client with `~/.ssh/config` (keys, agent, alias).
+ * - `password`: a username + password the app holds in memory; no `~/.ssh`
+ *   state is read.
+ * @typedef {'system' | 'password'} AuthKind
+ */
+
+/**
  * @typedef {object} ConnectionConfig
  * @property {string} id              Stable identifier; safe for a partition name (`[A-Za-z0-9_-]`).
  * @property {string} name            Display name.
- * @property {string} target          `~/.ssh/config` Host alias, or `user@host`.
+ * @property {ConnectionMode} mode    Managed harness or link-only to a running one.
+ * @property {AuthKind} auth          System ssh (keys) or username + password.
+ * @property {string} target          `~/.ssh/config` Host alias, or `user@host` (`system` auth).
+ * @property {string} host            Host name or address (`password` auth).
+ * @property {number} sshPort         SSH port (`password` auth).
+ * @property {string} sshUser         User name (`password` auth).
  * @property {string} remoteProfile   Profile name on the server (cannot be `desktop`).
  * @property {string} remoteWorkspace Working directory for the remote harness.
  * @property {number} remotePort      Port the remote `dsh web` listens on (loopback).
@@ -58,7 +80,12 @@ export function defaults() {
   return {
     id: '',
     name: '',
+    mode: 'managed',
+    auth: 'system',
     target: '',
+    host: '',
+    sshPort: 22,
+    sshUser: '',
     remoteProfile: 'web',
     remoteWorkspace: '',
     remotePort: 3080,
@@ -102,18 +129,25 @@ export function normalize(raw) {
   const r = /** @type {Record<string, unknown>} */ (raw)
   const id = strOr(r.id, '').trim()
   const target = strOr(r.target, d.target).trim()
+  const mode = r.mode === 'attach' ? 'attach' : 'managed'
   const remotePort = intOr(r.remotePort, d.remotePort, 1, 65535)
   return {
     id: ID_PATTERN.test(id) ? id : '',
-    name: strOr(r.name, '').trim() || target,
+    name: strOr(r.name, '').trim() || target || strOr(r.host, '').trim(),
+    mode,
+    auth: r.auth === 'password' ? 'password' : 'system',
     target,
+    host: strOr(r.host, d.host).trim(),
+    sshPort: intOr(r.sshPort, d.sshPort, 1, 65535),
+    sshUser: strOr(r.sshUser, d.sshUser).trim(),
     remoteProfile: strOr(r.remoteProfile, d.remoteProfile).trim() || d.remoteProfile,
     remoteWorkspace: strOr(r.remoteWorkspace, d.remoteWorkspace).trim(),
     remotePort,
     // Default the local port to the remote port: the harness browser-auth cookie
     // is bound to the request authority, so forwarding 3080 -> 3080 is the shape
-    // the whole trust model was verified against.
-    localPort: intOr(r.localPort, remotePort, 1, 65535),
+    // the whole trust model was verified against. Link-only mode has no second
+    // port to choose: it is always the remote one.
+    localPort: mode === 'attach' ? remotePort : intOr(r.localPort, remotePort, 1, 65535),
     startTimeoutMs: intOr(r.startTimeoutMs, d.startTimeoutMs, 5_000, 600_000),
     closePolicy: r.closePolicy === 'stop' ? 'stop' : 'keep',
   }
@@ -125,13 +159,27 @@ export function normalize(raw) {
  * @returns {string | undefined} a human-readable problem, or undefined when usable.
  */
 export function validate(config) {
-  if (config.target === '') return 'a destination is required: name a ~/.ssh/config Host alias'
-  // The target becomes an `ssh` argv element. A leading dash would be parsed as
-  // an option (`-oProxyCommand=…` runs a local command), and whitespace or
-  // control characters are never part of a real alias.
-  if (config.target.startsWith('-') || /[\s\u0000-\u001f\u007f]/.test(config.target)) {
-    return 'the destination must be a plain Host alias or user@host (no leading dash, no spaces)'
+  if (config.auth === 'password') {
+    if (config.host === '') return 'a host is required for password login'
+    if (config.sshUser === '') return 'a user name is required for password login'
+    if (config.host.startsWith('-') || /[\s\u0000-\u001f\u007f]/.test(config.host)) {
+      return 'the host must be a plain host name or address (no leading dash, no spaces)'
+    }
+    if (!Number.isInteger(config.sshPort) || config.sshPort < 1 || config.sshPort > 65535) {
+      return 'the ssh port must be between 1 and 65535'
+    }
+  } else {
+    if (config.target === '') return 'a destination is required: name a ~/.ssh/config Host alias'
+    // The target becomes an `ssh` argv element. A leading dash would be parsed as
+    // an option (`-oProxyCommand=…` runs a local command), and whitespace or
+    // control characters are never part of a real alias.
+    if (config.target.startsWith('-') || /[\s\u0000-\u001f\u007f]/.test(config.target)) {
+      return 'the destination must be a plain Host alias or user@host (no leading dash, no spaces)'
+    }
   }
+  // A link-only connection never starts the harness, so the workspace and the
+  // profile are not its business; the port and the launch token are.
+  if (config.mode === 'attach') return undefined
   if (config.remoteWorkspace === '') return 'remote workspace directory is required'
   if (config.remoteProfile.toLowerCase() === 'desktop') {
     return 'the remote profile cannot be named "desktop" — the CLI reserves that name for the Electron application'

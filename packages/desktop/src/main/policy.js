@@ -131,12 +131,16 @@ export function backoffMs(attempt) {
  * connect's own URL means the process changed underneath; re-reading its log
  * gets the current token. Only a harness with no URL in its log needs a restart.
  *
+ * Link-only connections have no log of their own (the harness is someone else's),
+ * so a rejected token goes straight to `failed`: the user edits the token.
+ *
  * @typedef {'base' | 'token' | 'log' | 'done' | 'failed'} AuthStage
  * @param {AuthStage} stage the URL that just loaded.
  * @param {number} status its HTTP status.
+ * @param {'managed' | 'attach'} [mode] how this connection relates to the server.
  * @returns {{ stage: AuthStage, action: 'none' | 'load-token' | 'reread-log' | 'failed' }}
  */
-export function nextAuthStep(stage, status) {
+export function nextAuthStep(stage, status, mode = 'managed') {
   if (status !== 401) {
     return stage === 'failed' ? { stage, action: 'none' } : { stage: 'done', action: 'none' }
   }
@@ -147,6 +151,7 @@ export function nextAuthStep(stage, status) {
     case 'done':
       // `done`: a 401 after a working session (the remote was replaced, or the
       // cookie expired) — the connect's token is the one most likely stale.
+      if (mode === 'attach') return { stage: 'failed', action: 'failed' }
       return { stage: 'log', action: 'reread-log' }
     default:
       return { stage: 'failed', action: 'failed' }

@@ -787,6 +787,63 @@ await check('the snapshot shows the link but never the secret', async () => {
   assert.match(text, /"link":\{"status":"active","leased":true,"plugin":"0.1.0"/)
 })
 
+await check('link-only mode only opens the tunnel: no probe, no start, no log', async () => {
+  const { session, state } = makeSession({}, { mode: 'attach', remoteWorkspace: '' })
+  session.setCredentials({ attachToken: 'tok-attach-123' })
+  await session.connect()
+  assert.equal(session.phase, 'ready')
+  assert.equal(state.calls.length, 0, 'no remote command may be issued')
+  assert.deepEqual(state.tunnels, [{ remotePort: 3080, localPort: 3080 }])
+  assert.equal(session.url, 'http://127.0.0.1:3080/?token=tok-attach-123')
+  assert.equal(session.reused, false)
+  const snap = session.snapshot()
+  assert.equal(snap.mode, 'attach')
+  assert.equal(snap.url, null, 'the launch token must never reach the page')
+  assert.equal(snap.integrationAvailable, false)
+  assert.equal(snap.link.status, 'unavailable')
+  assert.equal(snap.attachTokenSet, true)
+  assert.equal(JSON.stringify(snap).includes('tok-attach-123'), false)
+})
+
+await check('link-only mode without a token fails before opening the tunnel', async () => {
+  const { session, state } = makeSession({}, { mode: 'attach' })
+  await session.connect()
+  assert.equal(session.phase, 'error')
+  assert.match(session.message, /launch token/)
+  assert.deepEqual(state.tunnels, [])
+  assert.equal(state.calls.length, 0)
+})
+
+await check('stop in link-only mode drops the tunnel and never stops the remote', async () => {
+  const { session, state } = makeSession({}, { mode: 'attach' })
+  session.setCredentials({ attachToken: 't' })
+  await session.connect()
+  await session.stop()
+  assert.equal(session.phase, 'stopped')
+  assert.equal(state.calls.length, 0, 'no stop script may run')
+  assert.equal(state.disposes, 1)
+  assert.match(session.message, /left running/)
+})
+
+await check('exit under "stop" leaves a link-only harness alone', async () => {
+  const { session, state } = makeSession({}, { mode: 'attach', closePolicy: 'stop' })
+  session.setCredentials({ attachToken: 't' })
+  await session.connect()
+  await session.shutdown('the app is quitting')
+  assert.equal(state.calls.length, 0)
+  assert.equal(session.phase, 'stopped')
+})
+
+await check('restart in link-only mode only re-opens the tunnel', async () => {
+  const { session, state } = makeSession({}, { mode: 'attach' })
+  session.setCredentials({ attachToken: 't' })
+  await session.connect()
+  await session.restart()
+  assert.equal(session.phase, 'ready')
+  assert.equal(state.calls.length, 0)
+  assert.equal(state.tunnels.length, 2)
+})
+
 if (failures > 0) {
   console.error(`\n${String(failures)} session test(s) failed`)
   process.exit(1)

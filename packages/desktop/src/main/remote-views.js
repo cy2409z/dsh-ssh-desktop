@@ -517,7 +517,7 @@ export class RemoteViews {
    */
   async #afterNavigate(id, entry, status) {
     const contents = entry.view.webContents
-    const step = nextAuthStep(entry.stage, status)
+    const step = nextAuthStep(entry.stage, status, this.manager.mode(id))
     entry.stage = step.stage
     if (step.action === 'none') {
       if (entry.authFailed && step.stage === 'done') {

@@ -7,3 +7,5 @@ allowBuilds:
   electron: true
   # Only the Squirrel target uses it; the installer is NSIS.
   electron-winstaller: false
+  ssh2: false
+  cpu-features: false

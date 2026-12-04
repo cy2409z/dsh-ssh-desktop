@@ -64,7 +64,8 @@ class FakeSession extends EventEmitter {
   async shutdown(reason) { this.calls.push(`shutdown:${reason}`); this.#set('stopped') }
   async refreshFromLog() { return { ok: true, message: '' } }
   setConfig(config) { this.calls.push('setConfig'); this.config = config }
-  snapshot() { return { phase: this.phase, message: this.message } }
+  setCredentials(credentials) { this.credentials = credentials; this.calls.push('credentials') }
+  snapshot() { return { phase: this.phase, message: this.message, mode: this.config.mode } }
 
   /** Simulate the forward dying under a live session. */
   drop() {
@@ -107,13 +108,38 @@ function memoryStore(initial = []) {
 
 const DEVBOX = { id: 'devbox', name: 'devbox', target: 'devbox', remoteProfile: 'web', remoteWorkspace: '/w', remotePort: 3080, localPort: 3080, startTimeoutMs: 180000, closePolicy: 'keep' }
 
-function setup(initial = [DEVBOX]) {
+/** An in-memory stand-in for SecretVault: same surface, no DPAPI. */
+function fakeSecrets() {
+  const tokens = new Map()
+  const passwords = new Map()
+  const hostKeys = new Map()
+  return {
+    tokens,
+    passwords,
+    hostKeys,
+    getToken: (id) => tokens.get(id),
+    hasToken: (id) => tokens.has(id),
+    setToken: (id, value) => { tokens.set(id, value) },
+    clearToken: (id) => { tokens.delete(id) },
+    getPassword: (id) => passwords.get(id),
+    hasPassword: (id) => passwords.has(id),
+    setPassword: (id, value) => { passwords.set(id, value) },
+    clearPassword: (id) => { passwords.delete(id) },
+    getHostKey: (host, port) => hostKeys.get(`${host}:${String(port)}`),
+    setHostKey: (host, port, value) => { hostKeys.set(`${host}:${String(port)}`, value) },
+    forget: (id) => { tokens.delete(id); passwords.delete(id) },
+    assertAvailable() {},
+  }
+}
+
+function setup(initial = [DEVBOX], secrets = undefined) {
   const timers = fakeTimers()
   /** @type {Map<string, FakeSession>} */
   const sessions = new Map()
   const manager = new ConnectionManager({
     store: memoryStore(initial),
     timers,
+    secrets,
     createSession: (config) => {
       const session = new FakeSession(config)
       sessions.set(config.id, session)
@@ -279,6 +305,46 @@ await check('removing a server disconnects it and forgets it', async () => {
 await check('an unknown id is refused', async () => {
   const { manager } = setup()
   await assert.rejects(() => manager.connect('nope'), /unknown connection/)
+})
+
+await check('a link-only record keeps its token in the vault, never in the store', async () => {
+  const secrets = fakeSecrets()
+  const { manager, sessions } = setup([], secrets)
+  const saved = manager.save({ target: 'devbox', mode: 'attach', remotePort: 3080, attachToken: 'tok-1' })
+  assert.equal(secrets.getToken(saved.id), 'tok-1')
+  assert.equal(JSON.stringify(manager.list()).includes('tok-1'), false, 'no token in connections.json')
+  assert.equal(manager.snapshot(saved.id).hasToken, true)
+  assert.equal(manager.snapshot(saved.id).mode, 'attach')
+  await manager.connect(saved.id)
+  assert.equal(sessions.get(saved.id).credentials.attachToken, 'tok-1')
+  // Going back to a managed harness drops a token that no longer applies.
+  manager.save({ ...saved, mode: 'managed', remoteWorkspace: '/w' })
+  assert.equal(secrets.getToken(saved.id), undefined)
+})
+
+await check('a password login keeps the password in the vault and hands it over', async () => {
+  const secrets = fakeSecrets()
+  const { manager, sessions } = setup([], secrets)
+  const saved = manager.save({
+    auth: 'password', host: '192.168.1.5', sshUser: 'dev', sshPort: 22,
+    mode: 'attach', remotePort: 3080, sshPassword: 'hunter2',
+  })
+  assert.equal(secrets.getPassword(saved.id), 'hunter2')
+  assert.equal(JSON.stringify(manager.list()).includes('hunter2'), false, 'no password in connections.json')
+  assert.equal(manager.snapshot(saved.id).hasPassword, true)
+  await manager.connect(saved.id)
+  assert.equal(sessions.get(saved.id).credentials.password, 'hunter2')
+  manager.save({ ...saved, auth: 'system', target: 'devbox' })
+  assert.equal(secrets.getPassword(saved.id), undefined)
+})
+
+await check('an empty secret field keeps the stored secret', async () => {
+  const secrets = fakeSecrets()
+  const { manager } = setup([], secrets)
+  const saved = manager.save({ target: 'devbox', mode: 'attach', remotePort: 3080, attachToken: 'first' })
+  manager.save({ ...saved, name: 'renamed' })
+  assert.equal(secrets.getToken(saved.id), 'first')
+  assert.equal(manager.snapshot(saved.id).hasToken, true)
 })
 
 if (failures > 0) {

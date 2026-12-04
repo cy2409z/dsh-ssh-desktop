@@ -25,6 +25,7 @@ import { validate } from './config.js'
 import { linkClient as defaultLinkClient } from './link-client.js'
 import { LogRing } from './log.js'
 import { awaitLaunchUrl, parseLaunchUrl, probe, readLinkSecret, readLog, startCommand, stopRemote } from './remote.js'
+import { HostKeyError, PasswordTransport } from './ssh2-transport.js'
 import { SystemSshTransport } from './transports.js'
 
 /** @typedef {'idle' | 'connecting' | 'starting' | 'stopping' | 'ready' | 'error' | 'stopped'} Phase */
@@ -85,7 +86,27 @@ export class RemoteSession extends EventEmitter {
   constructor(config, options = {}) {
     super()
     this.config = config
-    this.transportFactory = options.transportFactory ?? ((c) => new SystemSshTransport(c))
+    /**
+     * Credentials the desktop hands over just before a connect. Memory only:
+     * not in the config, not in `snapshot()`, never in the log.
+     * @type {string | undefined}
+     */
+    this.password = undefined
+    /** @type {string | undefined} */
+    this.attachToken = undefined
+    /**
+     * The host-key fingerprint already trusted for this server, if any. Only
+     * `password` auth uses it.
+     * @type {string | undefined}
+     */
+    this.knownHostKey = undefined
+    /**
+     * A host key offered by the server that the caller has not accepted. The
+     * desktop shows it and stores it on confirmation. `undefined` otherwise.
+     * @type {{ fingerprint: string, previous?: string, host: string, port: number, mismatch: boolean } | undefined}
+     */
+    this.hostKeyOffer = undefined
+    this.transportFactory = options.transportFactory ?? ((c) => defaultTransport(c, this))
     this.generateSecret = options.generateSecret ?? defaultSecret
     this.linkClient = options.linkClient ?? defaultLinkClient
     this.leaseTtlSec = options.leaseTtlSec ?? DEFAULT_LEASE_TTL_SEC
@@ -131,6 +152,20 @@ export class RemoteSession extends EventEmitter {
     this.#generation = 0
   }
 
+  /**
+   * Hand the session the secrets and trust state it needs for the next connect.
+   *
+   * Called before every connect, restart and reconnect: the desktop keeps them
+   * in its own store (safeStorage) and the session must not cache them across a
+   * configuration change.
+   * @param {{ password?: string, attachToken?: string, knownHostKey?: string }} credentials
+   */
+  setCredentials(credentials = {}) {
+    this.password = credentials.password
+    this.attachToken = credentials.attachToken
+    this.knownHostKey = credentials.knownHostKey
+  }
+
   /** @type {Promise<void> | undefined} */
   #inFlight
   /** @type {number} */
@@ -168,6 +203,12 @@ export class RemoteSession extends EventEmitter {
     const wasLive = this.phase === 'connecting' || this.phase === 'starting' || this.phase === 'ready'
     const previous = this.config
     this.config = config
+    if (previous.mode !== config.mode) {
+      // A mode change is a different relationship with the server; the link-only
+      // token belongs to the old one.
+      this.attachToken = undefined
+      this.hostKeyOffer = undefined
+    }
     // Settings that only matter at exit leave the live connection alone.
     const connectionUnchanged = Object.keys({ ...previous, ...config })
       .filter((key) => !SESSION_NEUTRAL_KEYS.has(key))
@@ -235,6 +276,13 @@ export class RemoteSession extends EventEmitter {
       })
       if (transport === undefined) return
       this.transport = transport
+
+      // Link-only: the harness belongs to someone else. No probe, no log read,
+      // no start — just the tunnel and the launch token the user supplied.
+      if (this.config.mode === 'attach') {
+        await this.#runAttached(stale, transport)
+        return
+      }
 
       const facts = await probe(transport, this.config)
       if (stale()) return
@@ -350,9 +398,49 @@ export class RemoteSession extends EventEmitter {
       void this.#startLink(generation)
     } catch (error) {
       if (stale()) return
+      // A password login against an unknown host stops here, before anything
+      // runs. The offer is UI-facing: fingerprint only, no secret.
+      this.hostKeyOffer = undefined
+      if (error instanceof HostKeyError) {
+        this.hostKeyOffer = error.offer
+        this.emit('hostkey', error.offer)
+      }
       this.#setPhase('error', error instanceof Error ? error.message : String(error))
       this.#teardown()
     }
+  }
+
+  /**
+   * The link-only connect: open the tunnel to the port a DSH already listens on
+   * and point the window at it with the user's launch token.
+   *
+   * Deliberately nothing else. It never probes, never reads a log, never starts,
+   * stops or restarts the remote process, and never arms the plugin lease — the
+   * instance is not this app's to manage.
+   * @param {() => boolean} stale
+   * @param {{ startTunnel: (remotePort: number, localPort: number, onEvent?: (line: string) => void) => Promise<{ localPort: number }> }} transport
+   */
+  async #runAttached(stale, transport) {
+    if (this.attachToken === undefined || this.attachToken === '') {
+      throw new Error('the launch token of the running DSH is required for link-only mode')
+    }
+    const remotePort = this.config.remotePort
+    const localPort = this.config.localPort === 0 ? remotePort : this.config.localPort
+    if (localPort !== remotePort) {
+      this.#log(
+        `WARNING: the local port (${String(localPort)}) differs from the remote port (${String(remotePort)}). ` +
+          'The launch token and the browser-auth cookie are bound to the request authority; ' +
+          'set the local port equal to the remote port.',
+      )
+    }
+    this.#setPhase('starting', `opening the tunnel to the running harness on remote port ${String(remotePort)}`)
+    const bound = await transport.startTunnel(remotePort, localPort, (line) => { this.#log(line) })
+    if (stale()) return
+    this.boundLocalPort = bound.localPort
+    this.config.localPort = bound.localPort
+    this.url = `http://127.0.0.1:${String(bound.localPort)}/?token=${encodeURIComponent(this.attachToken)}`
+    this.link = { status: 'unavailable', leased: false, detail: 'link-only mode does not use the desktop plugin' }
+    this.#setPhase('ready', `linked to the running harness at http://127.0.0.1:${String(bound.localPort)}/`)
   }
 
   /**
@@ -388,6 +476,12 @@ export class RemoteSession extends EventEmitter {
    * @returns {Promise<void>}
    */
   async stop() {
+    // In link-only mode the harness belongs to someone else: the most this can
+    // do is drop the tunnel, exactly like a disconnect.
+    if (this.config.mode === 'attach') {
+      await this.disconnect('link-only mode: the remote harness was left running')
+      return
+    }
     const generation = ++this.#generation
     const stale = () => generation !== this.#generation
     // Take ownership of the live transport up front, so a connect started while
@@ -436,6 +530,11 @@ export class RemoteSession extends EventEmitter {
    * @returns {Promise<void>}
    */
   async shutdown(reason) {
+    if (this.config.mode === 'attach') {
+      // Close policy does not apply: this app never stops a harness it did not start.
+      await this.disconnect(reason)
+      return
+    }
     const transport = this.transport
     if (this.config.closePolicy !== 'stop' || transport === undefined) {
       await this.disconnect(reason)
@@ -514,6 +613,13 @@ export class RemoteSession extends EventEmitter {
    * @returns {Promise<void>}
    */
   async restart() {
+    if (this.config.mode === 'attach') {
+      // "Restart" for a link-only connection means re-establish the tunnel; the
+      // remote process is never touched.
+      await this.disconnect('reconnecting to the running harness')
+      await this.connect()
+      return
+    }
     const transport = this.transport
     if (transport === undefined) {
       // Not connected: stop whatever holds the port, then start fresh.
@@ -698,6 +804,9 @@ export class RemoteSession extends EventEmitter {
    * @returns {Promise<{ ok: boolean, message: string }>}
    */
   async refreshFromLog() {
+    if (this.config.mode === 'attach') {
+      return { ok: false, message: 'link-only mode has no remote log to read' }
+    }
     if (this.transport === undefined) return { ok: false, message: 'not connected' }
     const url = parseLaunchUrl(await readLog(this.transport, this.config, 400))
     if (url === undefined) return { ok: false, message: 'no launch URL found in the remote log' }
@@ -707,6 +816,7 @@ export class RemoteSession extends EventEmitter {
 
   /** Re-probe the remote host without touching the running harness. */
   async refreshFacts() {
+    if (this.config.mode === 'attach') return
     if (this.transport === undefined) return
     try {
       this.facts = /** @type {any} */ (await probe(this.transport, this.config))
@@ -728,9 +838,16 @@ export class RemoteSession extends EventEmitter {
       name: this.config.name,
       phase: this.phase,
       message: this.message,
-      url: this.url ?? null,
+      mode: this.config.mode,
+      auth: this.config.auth,
+      host: this.config.host,
+      sshPort: this.config.sshPort,
+      sshUser: this.config.sshUser,
+      // Link-only URLs carry the user's launch token; never hand that to a page.
+      url: this.config.mode === 'attach' ? null : this.url ?? null,
       reused: this.reused,
-      integrationAvailable: this.linkSecret !== undefined,
+      attachTokenSet: this.attachToken !== undefined && this.attachToken !== '',
+      integrationAvailable: this.config.mode !== 'attach' && this.linkSecret !== undefined,
       link: {
         status: this.link.status,
         leased: this.link.leased,
@@ -749,4 +866,19 @@ export class RemoteSession extends EventEmitter {
       log: this.log.tail(200),
     }
   }
+}
+
+/**
+ * Which transport a connection uses.
+ *
+ * Password auth needs a transport that can carry the password; everything else
+ * keeps the system `ssh` client, with its `~/.ssh/config`, agent and known_hosts.
+ * @param {import('./config.js').ConnectionConfig} config
+ * @param {RemoteSession} session
+ */
+function defaultTransport(config, session) {
+  if (config.auth === 'password') {
+    return new PasswordTransport(config, { password: session.password, knownHostKey: session.knownHostKey })
+  }
+  return new SystemSshTransport(config)
 }

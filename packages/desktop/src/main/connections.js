@@ -21,6 +21,25 @@ import { RemoteSession, normalize } from '@dsh-ssh/core'
 import { backoffMs } from './policy.js'
 
 /**
+ * The no-op vault used when the manager runs without one (tests). Reads answer
+ * "nothing stored"; writes do nothing.
+ */
+const NO_SECRETS = {
+  getToken: () => undefined,
+  hasToken: () => false,
+  setToken() {},
+  clearToken() {},
+  getPassword: () => undefined,
+  hasPassword: () => false,
+  setPassword() {},
+  clearPassword() {},
+  getHostKey: () => undefined,
+  setHostKey() {},
+  forget() {},
+  assertAvailable() {},
+}
+
+/**
  * @typedef {object} Entry
  * @property {import('@dsh-ssh/core').RemoteSession} session
  * @property {boolean} wanted
@@ -43,11 +62,13 @@ export class ConnectionManager extends EventEmitter {
    * @param {(config: any) => any} [options.createSession]
    * @param {{ setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout }} [options.timers]
    * @param {(id: string, line: string) => void} [options.onLine]  every diagnostic line, as recorded (the log file).
+   * @param {any} [options.secrets] the encrypted vault (passwords, launch tokens, host keys).
    */
   constructor(options) {
     super()
     this.onLine = options.onLine
     this.store = options.store
+    this.secrets = options.secrets ?? NO_SECRETS
     this.createSession = options.createSession ?? ((config) => new RemoteSession(config))
     this.timers = options.timers ?? { setTimeout, clearTimeout }
     /** @type {any[]} */
@@ -74,7 +95,12 @@ export class ConnectionManager extends EventEmitter {
    * @returns {any} the normalized, stored record (with its id).
    */
   save(raw) {
-    const record = normalize(raw)
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('invalid record')
+    // Secrets travel in the form but never in the store: they are taken out
+    // before normalization (which would drop them anyway) and handed to the
+    // vault, keyed by the connection id.
+    const { attachToken, sshPassword, ...rest } = /** @type {Record<string, unknown>} */ (raw)
+    const record = normalize(rest)
     const index = record.id === '' ? -1 : this.configs.findIndex((c) => c.id === record.id)
     // Two connections on one local port would fight over the forward, and the
     // browser keys its login cookie by that port.
@@ -82,11 +108,28 @@ export class ConnectionManager extends EventEmitter {
     if (clash !== undefined) {
       throw new Error(`本地端口 ${String(record.localPort)} 已被「${String(clash.name)}」使用，请换一个（建议 ${String(this.freePort())}）`)
     }
+    // Refuse before touching the store if a secret has to be written and the OS
+    // credential store is unavailable.
+    const wantsToken = record.mode === 'attach' && typeof attachToken === 'string' && attachToken.trim() !== ''
+    const wantsPassword = record.auth === 'password' && typeof sshPassword === 'string' && sshPassword !== ''
+    if (wantsToken || wantsPassword) this.secrets.assertAvailable?.()
     const next = [...this.configs]
     if (index === -1) next.push(record)
     else next[index] = record
     this.configs = this.store.save(next)
     const saved = index === -1 ? this.configs[this.configs.length - 1] : this.configs[index]
+    // Secrets go to the vault, keyed by the id the store assigned. An empty
+    // field means "keep what is stored"; switching mode/login clears it.
+    if (saved.mode === 'attach') {
+      if (wantsToken) this.secrets.setToken(saved.id, String(attachToken).trim())
+    } else {
+      this.secrets.clearToken(saved.id)
+    }
+    if (saved.auth === 'password') {
+      if (wantsPassword) this.secrets.setPassword(saved.id, String(sshPassword))
+    } else {
+      this.secrets.clearPassword(saved.id)
+    }
     const entry = this.entries.get(saved.id)
     // The session keeps its own copy: it rewrites localPort once bound.
     if (entry === undefined) this.#ensureEntry(saved)
@@ -131,6 +174,7 @@ export class ConnectionManager extends EventEmitter {
     await entry.session.disconnect('the connection was removed')
     entry.session.removeAllListeners()
     this.entries.delete(id)
+    this.secrets.forget(id)
     this.configs = this.store.save(this.configs.filter((c) => c.id !== id))
     this.emit('change', id)
   }
@@ -158,6 +202,23 @@ export class ConnectionManager extends EventEmitter {
       if (entry.wanted) this.#schedule(config.id, entry)
     })
     session.on('task', (task) => { this.emit('task', config.id, task) })
+    // A password login against an untrusted host stops with the fingerprint it
+    // saw; the app asks the user before anything is stored.
+    session.on('hostkey', (offer) => { this.emit('hostkey', config.id, offer) })
+  }
+
+  /**
+   * Hand the session the secrets and host-key trust it needs for a connect.
+   * Always read fresh from the vault: the user may have edited them since.
+   * @param {Entry} entry
+   */
+  #applyCredentials(entry) {
+    const config = entry.session.config
+    entry.session.setCredentials?.({
+      password: this.secrets.getPassword(config.id),
+      attachToken: this.secrets.getToken(config.id),
+      knownHostKey: this.secrets.getHostKey(config.host, config.sshPort),
+    })
   }
 
   /** @param {string} id */
@@ -205,6 +266,7 @@ export class ConnectionManager extends EventEmitter {
     // in which a crash leaves a 'stop on exit' remote running.
     await entry.session.disconnect(reason, { keepLease: true })
     if (!entry.wanted) return
+    this.#applyCredentials(entry)
     await entry.session.connect()
     // A drop during this attempt has already rescheduled; only an attempt that
     // failed outright needs the next one queued here.
@@ -217,6 +279,7 @@ export class ConnectionManager extends EventEmitter {
     entry.wanted = true
     entry.attempt = 0
     this.#cancelRetry(entry)
+    this.#applyCredentials(entry)
     await entry.session.connect()
     // A first connect that fails is a problem for the user, not for a timer.
     if (entry.session.phase !== 'ready') entry.wanted = false
@@ -245,6 +308,7 @@ export class ConnectionManager extends EventEmitter {
     entry.wanted = true
     entry.attempt = 0
     this.#cancelRetry(entry)
+    this.#applyCredentials(entry)
     await entry.session.restart()
     if (entry.session.phase !== 'ready') entry.wanted = false
     this.emit('change', id)
@@ -296,10 +360,30 @@ export class ConnectionManager extends EventEmitter {
     const entry = this.#entry(id)
     return {
       ...entry.session.snapshot(),
+      hasToken: this.secrets.hasToken(id),
+      hasPassword: this.secrets.hasPassword(id),
       wanted: entry.wanted,
       retryAt: entry.retryAt ?? null,
       retryAttempt: entry.attempt,
     }
+  }
+
+  /**
+   * Which relationship a connection has with its server (`managed` | `attach`).
+   * @param {string} id
+   */
+  mode(id) {
+    return this.#entry(id).session.config.mode
+  }
+
+  /**
+   * Accept the host key the user just compared with the server.
+   * @param {string} id
+   * @param {string} fingerprint
+   */
+  trustHostKey(id, fingerprint) {
+    const config = this.#entry(id).session.config
+    this.secrets.setHostKey(config.host, config.sshPort, fingerprint)
   }
 
   /**

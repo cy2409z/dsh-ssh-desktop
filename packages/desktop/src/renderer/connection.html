@@ -51,7 +51,7 @@
             <div class="banner" id="note" hidden></div>
 
             <div class="rows">
-              <div class="row">
+              <div class="row" id="row-connect">
                 <div class="row-text">
                   <div class="row-title">连接</div>
                   <div class="row-desc">经系统 ssh 启动或复用服务器上的 DSH，就绪后在窗口里打开。首次启动约需 1–3 分钟。</div>
@@ -65,14 +65,14 @@
                 </div>
                 <button type="button" class="btn" id="btn-disconnect">断开</button>
               </div>
-              <div class="row">
+              <div class="row" id="row-restart">
                 <div class="row-text">
                   <div class="row-title">重启远端</div>
                   <div class="row-desc">停止服务器上的 DSH 并启动一个新的。正在运行的任务会被中断。</div>
                 </div>
                 <button type="button" class="btn" id="btn-restart">重启远端</button>
               </div>
-              <div class="row">
+              <div class="row" id="row-stop">
                 <div class="row-text">
                   <div class="row-title">停止远端</div>
                   <div class="row-desc">结束服务器上的 DSH 进程并关闭本地转发。会话数据保留在服务器上。</div>
@@ -120,35 +120,68 @@
           <!-- 连接设置 -->
           <section class="page" data-page="settings" hidden>
             <h2 class="heading" id="settings-heading">连接设置</h2>
-            <p class="intro">身份、端口、跳板机都由 <span class="mono">~/.ssh/config</span> 决定，本机不保存任何密钥。</p>
+            <p class="intro">ssh 可以在 <span class="mono">~/.ssh/config</span> 里配好（系统 ssh + 密钥），也可以直接填用户名和密码；密码只在本机加密保存，不写入配置文件或日志。</p>
             <form class="rows" id="form" autocomplete="off">
               <label class="row">
                 <span class="row-text"><span class="row-title">名称</span><span class="row-desc">显示用，留空则用 ssh 别名。</span></span>
                 <input class="input" name="name" placeholder="例如：开发服务器">
               </label>
-              <label class="row">
-                <span class="row-text"><span class="row-title">ssh 别名</span><span class="row-desc"><span class="mono">~/.ssh/config</span> 里的 Host，或 user@host。</span></span>
-                <input class="input mono" name="target" placeholder="my-server 或 user@host" required>
+              <label class="row" data-auth="system">
+                <span class="row-text"><span class="row-title">ssh 别名</span><span class="row-desc"><span class="mono">~/.ssh/config</span> 里的 Host，或 user@host。仅在「系统 ssh」登录方式下使用。</span></span>
+                <input class="input mono" name="target" placeholder="my-server 或 user@host">
+              </label>
+              <div class="row">
+                <span class="row-text"><span class="row-title" id="auth-title">登录方式</span><span class="row-desc">密码由本机加密保存（Windows 凭据保护）；系统 ssh 使用 <span class="mono">~/.ssh/config</span> 和密钥。</span></span>
+                <select class="picker-source" name="auth" aria-labelledby="auth-title">
+                  <option value="password">用户名 + 密码</option>
+                  <option value="system">系统 ssh（密钥/别名）</option>
+                </select>
+              </div>
+              <label class="row" data-auth="password">
+                <span class="row-text"><span class="row-title">主机</span><span class="row-desc">服务器地址，例如 <span class="mono">192.168.4.52</span>。</span></span>
+                <input class="input mono" name="host" placeholder="192.168.4.52">
+              </label>
+              <label class="row" data-auth="password">
+                <span class="row-text"><span class="row-title">用户名</span><span class="row-desc">SSH 登录用户。</span></span>
+                <input class="input mono" name="sshUser" placeholder="cy2409">
+              </label>
+              <label class="row" data-auth="password">
+                <span class="row-text"><span class="row-title">SSH 端口</span><span class="row-desc">默认 22。</span></span>
+                <input class="input mono narrow" name="sshPort" inputmode="numeric" placeholder="22">
+              </label>
+              <label class="row" data-auth="password">
+                <span class="row-text"><span class="row-title">密码</span><span class="row-desc">只保存在本机，不写入 connections.json、日志或诊断导出。</span></span>
+                <input class="input" type="password" name="sshPassword" autocomplete="new-password">
+              </label>
+              <div class="row">
+                <span class="row-text"><span class="row-title" id="mode-title">连接方式</span><span class="row-desc">只链接只做端口转发，不启动、停止或重启服务器上的 DSH。</span></span>
+                <select class="picker-source" name="mode" aria-labelledby="mode-title">
+                  <option value="managed">托管（启动或复用）</option>
+                  <option value="attach">只链接（连接已有实例）</option>
+                </select>
+              </div>
+              <label class="row" data-mode="attach">
+                <span class="row-text"><span class="row-title">DSH 登录令牌</span><span class="row-desc">已有 DSH 启动链接里的 <span class="mono">?token=</span>；只保存在本机加密存储。</span></span>
+                <input class="input mono" type="password" name="attachToken" autocomplete="new-password">
               </label>
               <label class="row">
-                <span class="row-text"><span class="row-title">远端 profile</span><span class="row-desc">服务器上的 DSH profile，不能是 desktop。web 会在首次启动时自动创建。</span></span>
-                <input class="input mono" name="remoteProfile" placeholder="web">
+                <span class="row-text"><span class="row-title">远端 profile</span><span class="row-desc">服务器上的 DSH profile，不能是 desktop。web 会在首次启动时自动创建。只链接模式不读取。</span></span>
+                <input class="input mono" name="remoteProfile" placeholder="web" data-mode="managed">
               </label>
               <label class="row">
-                <span class="row-text"><span class="row-title">远端工作区</span><span class="row-desc">DSH 在服务器上的工作目录。</span></span>
-                <input class="input mono" name="remoteWorkspace" placeholder="/home/user/work" required>
+                <span class="row-text"><span class="row-title">远端工作区</span><span class="row-desc">DSH 在服务器上的工作目录。只链接模式不需要。</span></span>
+                <input class="input mono" name="remoteWorkspace" placeholder="/home/user/work" data-mode="managed">
               </label>
               <label class="row">
-                <span class="row-text"><span class="row-title">远端端口</span><span class="row-desc">服务器上 dsh web 监听的回环端口。</span></span>
+                <span class="row-text"><span class="row-title">远端端口</span><span class="row-desc">服务器上 dsh web 监听的回环端口；只链接模式暂时固定 3080。</span></span>
                 <input class="input mono narrow" name="remotePort" inputmode="numeric">
               </label>
-              <label class="row">
+              <label class="row" data-mode="managed">
                 <span class="row-text"><span class="row-title">本地端口</span><span class="row-desc">本机转发端口，建议与远端端口一致；每台服务器各用一个。</span></span>
                 <input class="input mono narrow" name="localPort" inputmode="numeric">
               </label>
-              <div class="row">
-                <span class="row-text"><span class="row-title" id="close-policy-title">退出应用时</span><span class="row-desc">关闭窗口后服务器上的 DSH 如何处理。</span></span>
-                <!-- Holds the value for the form; connection.js draws DSH's selector pill and menu over it. -->
+              <div class="row" data-mode="managed">
+                <span class="row-text"><span class="row-title" id="close-policy-title">退出应用时</span><span class="row-desc">关闭窗口后服务器上的 DSH 如何处理。只链接模式不适用。</span></span>
                 <select class="picker-source" name="closePolicy" aria-labelledby="close-policy-title">
                   <option value="keep">保持远端运行</option>
                   <option value="stop">停止远端</option>

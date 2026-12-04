@@ -36,6 +36,7 @@ import { FileLog } from './file-log.js'
 import { Installer } from './installer.js'
 import { TITLEBAR_HEIGHT, isConnectionWindowCaller, isMenuRequest, partitionFor } from './policy.js'
 import { RemoteViews } from './remote-views.js'
+import { SecretVault } from './secrets.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const HOME_PAGE = join(here, '..', 'renderer', 'home.html')
@@ -201,8 +202,10 @@ let managerOpen = false
 async function start() {
   fileLog.write('app', `start: dsh-ssh-desktop ${app.getVersion()}${dev ? ' (development)' : ''} · Electron ${process.versions.electron} · ${process.platform} ${process.getSystemVersion()}`)
   const store = createStore({ dir: app.getPath('userData') })
+  const vault = new SecretVault(app.getPath('userData'))
   manager = new ConnectionManager({
     store,
+    secrets: vault,
     createSession: await sessionFactory(),
     onLine: (id, line) => { fileLog.write(String(manager.list().find((c) => c.id === id)?.name ?? id), line) },
   })
@@ -229,6 +232,7 @@ async function start() {
     trace,
   })
   manager.on('task', (id, task) => { attention.task(id, nameOf(id), task) })
+  manager.on('hostkey', (id, offer) => { void confirmHostKey(id, offer) })
 
   installApplicationMenu()
   remoteViews = new RemoteViews({
@@ -667,6 +671,10 @@ const destinations = new Map()
 
 /** @param {string} target */
 function refreshDestination(target) {
+  if (target === '') {
+    destinations.set('', null)
+    return
+  }
   void resolveSshTarget(target).then((resolved) => {
     destinations.set(target, resolved === undefined ? null : {
       text: describeDestination(resolved),
