@@ -8,8 +8,8 @@
  *     version exists in dist/ (packs it if not): the installer ships it, and
  *     "安装与升级" uploads it to servers.
  *  2. Stage the app in packages/desktop/.stage: src/, assets/, a package.json
- *     with no dependencies, and @dsh-ssh/core copied into node_modules as
- *     plain files. electron-builder then never walks pnpm's symlinked store.
+ *     plus @dsh-ssh/core and its runtime dependencies copied into node_modules
+ *     as plain files. electron-builder never walks pnpm's symlinked store.
  *  3. Run electron-builder on the stage, with the Electron already installed
  *     here (no second download of the runtime).
  *
@@ -24,6 +24,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writ
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { copyProductionDependencies } from './copy-production-dependencies.mjs'
 
 const require = createRequire(import.meta.url)
 const desktop = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -52,7 +54,9 @@ if (!existsSync(pluginFile)) {
   const pnpm = process.env.npm_execpath
   if (pnpm === undefined) throw new Error(`${pluginFile} is missing; run this through pnpm, or pnpm pack packages/server-plugin into dist/`)
   console.log(`packing dsh-desktop-link ${String(plugin.version)}`)
-  const packed = spawnSync(process.execPath, [pnpm, 'pack', '--pack-destination', dist], {
+  // pnpm may be a standalone executable, not a JS entry point for Node.
+  const standalone = /\.exe$/i.test(pnpm)
+  const packed = spawnSync(standalone ? pnpm : process.execPath, [...(standalone ? [] : [pnpm]), 'pack', '--pack-destination', dist], {
     cwd: join(repo, 'packages', 'server-plugin'),
     stdio: 'inherit',
   })
@@ -69,6 +73,8 @@ const coreTarget = join(stage, 'node_modules', '@dsh-ssh', 'core')
 mkdirSync(coreTarget, { recursive: true })
 cpSync(join(core, 'lib'), join(coreTarget, 'lib'), { recursive: true })
 cpSync(join(core, 'package.json'), join(coreTarget, 'package.json'))
+const runtimeDependencies = copyProductionDependencies(core, coreTarget)
+console.log(`staged runtime dependencies: ${runtimeDependencies.join(', ')}`)
 writeFileSync(join(stage, 'package.json'), `${JSON.stringify({
   name: manifest.name,
   productName: 'DSH SSH Desktop',
