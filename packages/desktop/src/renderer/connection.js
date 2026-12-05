@@ -575,7 +575,7 @@ function seedForm() {
   const password = form.elements.namedItem('sshPassword')
   if (token !== null) {
     token.value = ''
-    token.placeholder = session?.hasToken === true ? '已保存（留空保持不变）' : '粘贴启动链接里的 ?token='
+    token.placeholder = session?.hasToken === true ? '已保存（留空保持不变）' : '粘贴 token= 后面的值（不含 ?token=）'
   }
   if (password !== null) {
     password.value = ''
@@ -698,7 +698,7 @@ $('btn-save').addEventListener('click', () => {
     const flags = reply.state?.sessions?.[saved.id]
     if (tokenInput !== null) {
       tokenInput.value = ''
-      tokenInput.placeholder = flags?.hasToken === true ? '已保存（留空保持不变）' : '粘贴启动链接里的 ?token='
+      tokenInput.placeholder = flags?.hasToken === true ? '已保存（留空保持不变）' : '粘贴 token= 后面的值（不含 ?token=）'
     }
     if (passwordInput !== null) {
       passwordInput.value = ''

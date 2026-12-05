@@ -39,6 +39,37 @@ const NO_SECRETS = {
   assertAvailable() {},
 }
 
+/** `?token=<value>` (or `&token=`) anywhere in a pasted launch link or query. */
+const TOKEN_IN_TEXT = /[?&]token=([^&\s]+)/
+
+/**
+ * The launch-token *value*, however the user pasted it.
+ *
+ * The field asks for the value alone, and that is what the vault must hold: the
+ * session builds `?token=<value>` itself (see @dsh-ssh/core session), so a
+ * stored `?token=abc` would be sent as `?token=%3Ftoken%3Dabc` and come back a
+ * 401 that looks like a wrong token. A whole launch line
+ * (`dsh web: http://127.0.0.1:3080/?token=abc`) is what people copy out of the
+ * remote log, so that is unwrapped too rather than refused.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function attachTokenValue(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (text === '') return ''
+  const found = TOKEN_IN_TEXT.exec(text)
+  if (found !== null) {
+    try {
+      return decodeURIComponent(found[1]).trim()
+    } catch {
+      return found[1].trim()
+    }
+  }
+  if (text.startsWith('?')) return attachTokenValue(text.slice(1))
+  if (text.startsWith('token=')) return attachTokenValue(text.slice('token='.length))
+  return text
+}
+
 /**
  * @typedef {object} Entry
  * @property {import('@dsh-ssh/core').RemoteSession} session
@@ -110,7 +141,8 @@ export class ConnectionManager extends EventEmitter {
     }
     // Refuse before touching the store if a secret has to be written and the OS
     // credential store is unavailable.
-    const wantsToken = record.mode === 'attach' && typeof attachToken === 'string' && attachToken.trim() !== ''
+    const token = attachTokenValue(attachToken)
+    const wantsToken = record.mode === 'attach' && token !== ''
     const wantsPassword = record.auth === 'password' && typeof sshPassword === 'string' && sshPassword !== ''
     if (wantsToken || wantsPassword) this.secrets.assertAvailable?.()
     const next = [...this.configs]
@@ -121,7 +153,7 @@ export class ConnectionManager extends EventEmitter {
     // Secrets go to the vault, keyed by the id the store assigned. An empty
     // field means "keep what is stored"; switching mode/login clears it.
     if (saved.mode === 'attach') {
-      if (wantsToken) this.secrets.setToken(saved.id, String(attachToken).trim())
+      if (wantsToken) this.secrets.setToken(saved.id, token)
     } else {
       this.secrets.clearToken(saved.id)
     }
@@ -216,7 +248,9 @@ export class ConnectionManager extends EventEmitter {
     const config = entry.session.config
     entry.session.setCredentials?.({
       password: this.secrets.getPassword(config.id),
-      attachToken: this.secrets.getToken(config.id),
+      // Normalised again on the way out: a vault written before this rule
+      // existed may still hold a `?token=…` paste.
+      attachToken: attachTokenValue(this.secrets.getToken(config.id)),
       knownHostKey: this.secrets.getHostKey(config.host, config.sshPort),
     })
   }

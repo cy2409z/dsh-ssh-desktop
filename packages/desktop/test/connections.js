@@ -338,6 +338,37 @@ await check('a password login keeps the password in the vault and hands it over'
   assert.equal(secrets.getPassword(saved.id), undefined)
 })
 
+await check('a pasted ?token= or a whole launch link is stored as the bare token', async () => {
+  const secrets = fakeSecrets()
+  const { manager, sessions } = setup([], secrets)
+  // The session builds `?token=<value>` itself, so a stored prefix would be
+  // percent-encoded into the query and answered 401.
+  const saved = manager.save({ target: 'devbox', mode: 'attach', remotePort: 3080, attachToken: ' ?token=tok-2 ' })
+  assert.equal(secrets.getToken(saved.id), 'tok-2')
+  await manager.connect(saved.id)
+  assert.equal(sessions.get(saved.id).credentials.attachToken, 'tok-2')
+  // The launch line people copy out of the remote log works too.
+  manager.save({ ...saved, attachToken: 'dsh web: http://127.0.0.1:3080/?token=tok-3 (LAN: http://10.0.0.5:3080/?token=x)' })
+  assert.equal(secrets.getToken(saved.id), 'tok-3')
+  // And a value that was already clean is left alone.
+  manager.save({ ...saved, attachToken: 'tok-4' })
+  assert.equal(secrets.getToken(saved.id), 'tok-4')
+})
+
+await check('a host-key offer reaches the app, and only a trust decision stores it', async () => {
+  const secrets = fakeSecrets()
+  const { manager, session } = setup([{ ...DEVBOX, auth: 'password', host: '10.0.0.5', sshPort: 22, sshUser: 'dev' }], secrets)
+  /** @type {any[]} */
+  const offers = []
+  manager.on('hostkey', (id, offer) => offers.push([id, offer]))
+  const offer = { fingerprint: 'SHA256:abc', host: '10.0.0.5', port: 22, mismatch: false }
+  session.emit('hostkey', offer)
+  assert.deepEqual(offers, [['devbox', offer]], 'the offer is forwarded with its connection id')
+  assert.equal(secrets.getHostKey('10.0.0.5', 22), undefined, 'an offer alone trusts nothing')
+  manager.trustHostKey('devbox', 'SHA256:abc')
+  assert.equal(secrets.getHostKey('10.0.0.5', 22), 'SHA256:abc')
+})
+
 await check('an empty secret field keeps the stored secret', async () => {
   const secrets = fakeSecrets()
   const { manager } = setup([], secrets)

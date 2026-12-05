@@ -552,6 +552,56 @@ nativeTheme.on('updated', () => {
 
 // ------------------------------------------------------------------ menu actions
 
+/** The host-key prompt in flight, so a reconnect loop cannot stack dialogs. */
+/** @type {Promise<{ response: number }> | undefined} */
+let hostKeyPrompt
+
+/**
+ * Ask the user to accept the host key a password login offered.
+ *
+ * First use is trust on first use: the fingerprint is compared with the server
+ * out of band, then stored. A *changed* key is shown as a warning instead,
+ * because that is what a man in the middle looks like — accepting it stays the
+ * user's decision, never a silent one. Either way nothing is stored until the
+ * user says so, and the connection stays in `error` until then.
+ * @param {string} id
+ * @param {{ fingerprint: string, previous?: string, host: string, port: number, mismatch: boolean }} offer
+ */
+async function confirmHostKey(id, offer) {
+  if (hostKeyPrompt !== undefined) return
+  const name = manager.list().find((c) => c.id === id)?.name ?? id
+  const where = `${offer.host}:${String(offer.port)}`
+  const options = {
+    type: offer.mismatch ? 'warning' : 'question',
+    title: offer.mismatch ? '服务器指纹已变化' : '确认服务器指纹',
+    message: offer.mismatch
+      ? `${where} 的主机密钥和上次不同`
+      : `首次连接 ${where}，请核对主机密钥`,
+    detail: offer.mismatch
+      ? `「${name}」上次信任的指纹：\n${offer.previous ?? '(没有记录)'}\n\n` +
+        `这次服务器提供的是：\n${offer.fingerprint}\n\n` +
+        '服务器重装过或换了密钥时这是正常的；否则可能是有人在中间拦截这次连接。确认之前请不要继续。'
+      : `服务器提供的指纹是：\n${offer.fingerprint}\n\n` +
+        '在服务器上执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 核对，一致才继续。',
+    buttons: offer.mismatch ? ['信任新指纹并连接', '取消'] : ['信任并连接', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  }
+  hostKeyPrompt = (mainWindow === undefined
+    ? dialog.showMessageBox(options)
+    : dialog.showMessageBox(mainWindow, options)).catch(() => ({ response: 1 }))
+  const { response } = await hostKeyPrompt
+  hostKeyPrompt = undefined
+  if (response !== 0) {
+    fileLog.write(name, `host key not accepted: ${where} ${offer.fingerprint}`)
+    return
+  }
+  manager.trustHostKey(id, offer.fingerprint)
+  fileLog.write(name, `host key trusted: ${where} ${offer.fingerprint}`)
+  await reconnect(id)
+}
+
 function showAbout() {
   const m = messages()
   const detail = `dsh-ssh-desktop ${app.getVersion()}\nElectron ${process.versions.electron} · Chromium ${process.versions.chrome}`
