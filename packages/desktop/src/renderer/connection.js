@@ -228,6 +228,83 @@ function endpointOf(config, session) {
   return resolved == null ? `${config.target}（解析中或无法解析）` : `${config.target} → ${resolved.text}`
 }
 
+/**
+ * Every message the core can put on the status page, with its Chinese wording.
+ * The original stays visible above the translation, so a report can quote it;
+ * the log tab keeps the untranslated text as it always did.
+ * Order matters: the first rule that matches wins.
+ */
+const ERROR_RULES = [
+  [/^the host key of .+? is not trusted yet/, () => '尚未信任该服务器的主机指纹，确认后才能继续'],
+  [/^the host key of .+? changed/, () => '该服务器的主机指纹与之前记录的不同，请先核实服务器身份'],
+  [/`dsh` command was not found/, () => '服务器上找不到 dsh 命令；请安装，或把 dsh 放进非交互登录的 PATH'],
+  [/^the remote workspace directory does not exist:\s*(.*)$/, (m) => `服务器上不存在这个工作区目录：${m[1]}`],
+  [/^the remote profile "(.+?)" does not exist/, (m) => `服务器上还没有 profile「${m[1]}」；请先在服务器上创建它再连接`],
+  [/^something is listening on remote port (\d+)/, (m) => `远端端口 ${m[1]} 已被占用，但日志里读不到启动链接；请用「重启远端」换一个新进程`],
+  [/^starting the remote harness failed \(exit (-?\d+)\):\s*([\s\S]*)$/, (m) => `启动远端 DSH 失败，退出码 ${m[1]}：${m[2] === '' ? '没有输出' : m[2]}`],
+  [/^the remote harness did not print a launch URL within (\d+)s/, (m) => `远端 DSH 在 ${m[1]} 秒内没有输出启动链接，可到「诊断日志」看最后的日志`],
+  [/^the launch token of the running DSH is required/, () => '只链接模式需要该 DSH 的启动令牌，请在「连接设置」里填写'],
+  [/^the remote harness may still be running:\s*([\s\S]*)$/, (m) => `远端 DSH 可能仍在运行：${m[1]}`],
+  [/^stopping the remote harness failed:\s*([\s\S]*)$/, (m) => `停止远端 DSH 失败：${m[1]}`],
+  [/^the SSH connection dropped/, () => 'SSH 连接已断开，重新连接即可恢复'],
+  [/^the ssh forward exited \(code (-?\d+)\)/, (m) => `SSH 端口转发进程已退出，退出码 ${m[1]}`],
+  [/^a password is required to log in to (.+)$/, (m) => `登录 ${m[1]} 需要密码，请在「连接设置」里填写`],
+  [/^SSH authentication failed for (.+?):\s+([\s\S]*)$/, (m) => `SSH 认证失败（${m[1]}）：${m[2]}`],
+  [/^SSH authentication failed for (.+)$/, (m) => `SSH 认证失败：${m[1]}`],
+  [/^the remote harness is not reachable on 127\.0\.0\.1:(\d+) over (.+?):/, (m) => `通过 ${m[2]} 连不到远端 127.0.0.1:${m[1]} 上的 DSH，请确认它正在运行`],
+  [/^the local forward on 127\.0\.0\.1:(\d+) could not start: the port is already in use/, (m) => `本机 127.0.0.1:${m[1]} 已被占用；请换一个本地端口，或先关掉占用它的程序`],
+  [/^the local forward on 127\.0\.0\.1:(\d+) could not start:\s*([\s\S]*)$/, (m) => `本机端口转发 127.0.0.1:${m[1]} 启动失败：${m[2]}`],
+  [/^the local forward on 127\.0\.0\.1:(\d+) did not come up/, (m) => `本机 127.0.0.1:${m[1]} 的 SSH 端口转发没有建立起来`],
+  [/^probing the remote host timed out/, () => '探测服务器超时，请检查网络和 SSH 登录是否正常'],
+  [/^a host is required for password login/, () => '密码登录需要填写主机地址'],
+  [/^a user name is required for password login/, () => '密码登录需要填写用户名'],
+  [/^the host must be a plain host name or address/, () => '主机只能填普通主机名或地址，不能以 - 开头、不能含空格'],
+  [/^the ssh port must be between 1 and 65535/, () => 'SSH 端口必须是 1 到 65535 之间的整数'],
+  [/^a destination is required/, () => '需要填写连接目标：~/.ssh/config 里的 Host 别名'],
+  [/^the destination must be a plain Host alias/, () => '目标只能是 Host 别名或 user@host，不能以 - 开头、不能含空格'],
+  [/^remote workspace directory is required/, () => '需要填写服务器上的工作区目录'],
+  [/^the remote profile cannot be named "desktop"/, () => 'profile 不能命名为 desktop，这个名字留给桌面端应用'],
+  [/^not connected$/, () => '当前没有连接，重新连接即可'],
+]
+
+/** @param {string} text @returns {string | undefined} */
+function translateError(text) {
+  for (const [pattern, wording] of ERROR_RULES) {
+    const match = pattern.exec(text)
+    if (match !== null) return /** @type {any} */ (wording)(match)
+  }
+  return undefined
+}
+
+/**
+ * The original message followed by its Chinese translation, or (for a message
+ * no rule knows yet) the original plus a pointer to the log.
+ * @param {string} message
+ * @returns {Array<{ text: string, className?: string }>}
+ */
+function explainError(message) {
+  const text = String(message ?? '').trim()
+  if (text === '') return []
+  return [
+    { text, className: 'msg-original' },
+    { text: translateError(text) ?? '连接失败，详细原因在「诊断日志」里', className: 'msg-translated' },
+  ]
+}
+
+/**
+ * Replace the status line. Nothing to say means no element and no gap.
+ * @param {Array<{ text: string, className?: string }>} parts
+ */
+function setMessage(parts) {
+  const box = $('message')
+  box.replaceChildren()
+  for (const part of parts) {
+    if (part.text === '') continue
+    box.append(part.className === undefined ? part.text : el('span', { className: part.className }, part.text))
+  }
+  box.hidden = box.childNodes.length === 0
+}
+
 function renderServers() {
   const list = $('servers')
   const connections = state?.connections ?? []
@@ -308,18 +385,24 @@ function render() {
     ? ''
     : `本机 127.0.0.1:${session?.localPort ?? config.localPort} → 服务器 ${config.remotePort}`
   const result = session?.hostKeyResult ?? null
-  // Status lives in the chip beside the name. This line carries instructions and
-  // verdicts only — never the session's own English message (`ready at …`,
-  // `disconnected by the user`, `not connected`).
-  $('message').textContent = config === undefined
-    ? '先在「连接设置」里填写登录方式、主机和远端端口，保存后即可连接。'
-    : hostKey === 'waiting'
-      ? '正在等待你确认服务器的主机指纹，确认后会自动重新连接'
-      : hostKey === 'reconnecting'
-        ? '指纹已确认，正在重新连接'
-        : result !== null && phase === 'error'
-          ? result.text
-          : phase === 'error' ? '连接失败，详细原因在「诊断日志」里' : ''
+  // Status lives in the chip beside the name. Below it: instructions, verdicts,
+  // and — for a failed attempt — the harness's own message with a Chinese
+  // translation on the next line. The line is hidden while it has nothing to
+  // say, so no empty block is reserved on the page.
+  if (config === undefined) {
+    setMessage([{ text: '先在「连接设置」里填写登录方式、主机和远端端口，保存后即可连接。' }])
+  } else if (hostKey === 'waiting') {
+    setMessage([{ text: '正在等待你确认服务器的主机指纹，确认后会自动重新连接' }])
+  } else if (hostKey === 'reconnecting') {
+    setMessage([{ text: '指纹已确认，正在重新连接' }])
+  } else if (result !== null && phase === 'error') {
+    setMessage([{ text: result.text, className: 'msg-translated' }])
+  } else if (phase === 'error') {
+    const explained = explainError(session?.message ?? '')
+    setMessage(explained)
+  } else {
+    setMessage([])
+  }
 
   renderExtra(session, phase)
 
@@ -351,16 +434,18 @@ function render() {
 function renderExtra(session, phase) {
   const box = $('session-extra')
   box.replaceChildren()
+  box.hidden = true
   if (session === undefined) return
   const lines = []
   if (phase === 'retrying') {
     const seconds = Math.max(0, Math.round((session.retryAt - Date.now()) / 1000))
     lines.push(el('p', { className: 'hint' }, `连接已断开，${seconds} 秒后第 ${session.retryAttempt} 次重连。服务器上的 DSH 通常仍在运行，重连会直接复用它。`))
   }
-  if (BUSY_PHASES.has(phase) && phase !== 'stopping') {
-    lines.push(el('p', { className: 'hint' }, session.mode === 'attach'
-      ? '正在建立 SSH 隧道并连接已有的 DSH，不会在服务器上启动新进程。'
-      : '首次启动通常要 1–3 分钟：远端把启动链接写进日志前有缓冲。请不要中断。'))
+  // Only the managed start has something worth saying here: what it is doing
+  // and why it takes minutes. Link-only mode is named by its tag, and its
+  // connecting state by the chip.
+  if (BUSY_PHASES.has(phase) && phase !== 'stopping' && session.mode !== 'attach') {
+    lines.push(el('p', { className: 'hint' }, '首次启动通常要 1–3 分钟：远端把启动链接写进日志前有缓冲。请不要中断。'))
   }
   // "Stop on exit" only survives a crash with the server plugin's lease; say so
   // when that net is missing rather than let the setting promise too much.
@@ -388,6 +473,9 @@ function renderExtra(session, phase) {
     lines.push(el('div', { className: 'banner', 'data-kind': session.hostKeyResult.kind }, session.hostKeyResult.text))
   }
   box.append(...lines)
+  // No lines, no element: the page must not reserve a blank block for a hint
+  // that is not there.
+  box.hidden = lines.length === 0
 }
 
 /**

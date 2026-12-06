@@ -229,6 +229,9 @@ body {
 .intro { margin: 0; font-size: 13px; line-height: 20px; color: var(--label-3); overflow-wrap: anywhere; }
 .empty { margin: 8px 0 0; font-size: 13px; color: var(--label-3); }
 .msg { margin: 0; font-size: 13px; line-height: 20px; color: var(--label-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A failure shows the harness's own English message, then its translation. */
+.msg-original { display: block; font-family: var(--mono); font-size: 12px; line-height: 18px; color: var(--label-3); }
+.msg-translated { display: block; margin-top: 2px; }
 .hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--label-3); }
 .mono { font-family: var(--mono); font-size: 12px; }
 
