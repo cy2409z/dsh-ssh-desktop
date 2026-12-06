@@ -295,6 +295,12 @@ function render() {
     chip.textContent = attach && phase === 'starting' ? '建立隧道' : PHASE_LABEL[phase] ?? phase
   }
 
+  // Which relationship this connection has with its server, in words: the
+  // status chip answers "what is it doing", this answers "what kind is it".
+  const modeTag = $('mode-tag')
+  modeTag.hidden = config === undefined
+  modeTag.textContent = attach ? '只链接' : '托管'
+
   // The ssh endpoint is a caption under the server name; the arrow line is only
   // about the two ports.
   $('session-target').textContent = config === undefined ? '' : endpointOf(config, session)
@@ -355,9 +361,6 @@ function renderExtra(session, phase) {
     lines.push(el('p', { className: 'hint' }, session.mode === 'attach'
       ? '正在建立 SSH 隧道并连接已有的 DSH，不会在服务器上启动新进程。'
       : '首次启动通常要 1–3 分钟：远端把启动链接写进日志前有缓冲。请不要中断。'))
-  }
-  if (session.phase === 'ready' && session.mode === 'attach') {
-    lines.push(el('p', { className: 'hint' }, '只链接到服务器上已有的 DSH：本应用不会停止或重启它。'))
   }
   // "Stop on exit" only survives a crash with the server plugin's lease; say so
   // when that net is missing rather than let the setting promise too much.

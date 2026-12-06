@@ -43,8 +43,10 @@
         <div class="options">
           <!-- 状态 -->
           <section class="page" data-page="session">
-            <h2 class="heading"><span id="session-name"></span> <span class="chip" id="chip" data-phase="idle">未连接</span></h2>
-            <p class="hint" id="session-target"></p>
+            <div class="session-head">
+              <h2 class="heading"><span id="session-name"></span> <span class="chip" id="chip" data-phase="idle">未连接</span> <span class="mode-tag" id="mode-tag" hidden></span></h2>
+              <p class="session-target" id="session-target"></p>
+            </div>
             <p class="intro" id="destination"></p>
             <div class="banner" data-kind="warn" id="sandbox-warning" hidden>应用正以 --no-sandbox 运行：远端页面仍启用了上下文隔离、禁用了 Node，但没有进程沙箱。请改用 start-desktop.cmd 启动（首次先运行 setup-electron-runtime.cmd）。</div>
             <p class="msg" id="message"></p>
