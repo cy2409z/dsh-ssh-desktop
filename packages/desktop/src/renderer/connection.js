@@ -211,6 +211,23 @@ function phaseOf(session) {
   return session.retryAt != null ? 'retrying' : session.phase ?? 'idle'
 }
 
+/**
+ * The ssh endpoint under the server name: what ssh actually dials. For a
+ * password login that is the literal address; for system ssh it is the alias,
+ * with what `~/.ssh/config` resolved it to when that is known.
+ * @param {any} config
+ * @param {any} session
+ */
+function endpointOf(config, session) {
+  if (config.mode === 'attach') {
+    return config.auth === 'password'
+      ? `${config.sshUser}@${config.host}:${config.sshPort}`
+      : config.target
+  }
+  const resolved = session?.destination
+  return resolved == null ? `${config.target}（解析中或无法解析）` : `${config.target} → ${resolved.text}`
+}
+
 function renderServers() {
   const list = $('servers')
   const connections = state?.connections ?? []
@@ -261,24 +278,42 @@ function render() {
   $('btn-save').textContent = isNew ? '添加' : '保存'
 
   const phase = phaseOf(session)
+  const hostKey = session?.hostKeyFeedback ?? null
   const busy = busyFor(config?.id ?? selected)
   const isBusy = BUSY_PHASES.has(phase) || busy !== ''
   $('btn-save').disabled = busy !== ''
 
   $('session-name').textContent = config?.name ?? ''
   const chip = $('chip')
-  chip.dataset.phase = phase
-  chip.textContent = attach && phase === 'starting' ? '建立隧道' : PHASE_LABEL[phase] ?? phase
+  // A host-key decision outranks the session phase it interrupts: it is the one
+  // thing the user has to act on, and `error` would read as a failure.
+  if (hostKey === 'waiting' || hostKey === 'reconnecting') {
+    chip.dataset.phase = 'starting'
+    chip.textContent = hostKey === 'waiting' ? '等待确认指纹' : '正在重新连接'
+  } else {
+    chip.dataset.phase = phase
+    chip.textContent = attach && phase === 'starting' ? '建立隧道' : PHASE_LABEL[phase] ?? phase
+  }
 
+  // The ssh endpoint is a caption under the server name; the arrow line is only
+  // about the two ports.
+  $('session-target').textContent = config === undefined ? '' : endpointOf(config, session)
   $('destination').textContent = config === undefined
     ? ''
-    : attach
-      ? `${config.auth === 'password' ? `${config.sshUser}@${config.host}:${config.sshPort}` : config.target}` +
-        ` · 本机 127.0.0.1:${session?.localPort ?? config.localPort} → 已有 DSH ${config.remotePort}`
-      : `${config.target}${session?.destination ? ` → ${session.destination.text}` : ''} · 本机 127.0.0.1:${session?.localPort ?? config.localPort} → 远端 ${config.remotePort}`
+    : `本机 127.0.0.1:${session?.localPort ?? config.localPort} → 服务器 ${config.remotePort}`
+  const result = session?.hostKeyResult ?? null
+  // Status lives in the chip beside the name. This line carries instructions and
+  // verdicts only — never the session's own English message (`ready at …`,
+  // `disconnected by the user`, `not connected`).
   $('message').textContent = config === undefined
     ? '先在「连接设置」里填写登录方式、主机和远端端口，保存后即可连接。'
-    : session?.message ?? ''
+    : hostKey === 'waiting'
+      ? '正在等待你确认服务器的主机指纹，确认后会自动重新连接'
+      : hostKey === 'reconnecting'
+        ? '指纹已确认，正在重新连接'
+        : result !== null && phase === 'error'
+          ? result.text
+          : phase === 'error' ? '连接失败，详细原因在「诊断日志」里' : ''
 
   renderExtra(session, phase)
 
@@ -341,6 +376,13 @@ function renderExtra(session, phase) {
       session.mode === 'attach'
         ? 'DSH 拒绝了登录令牌。请在「连接设置」里更新该实例启动链接中的令牌，然后重新连接。'
         : '远端要求重新登录，但它的日志里没有可用的启动链接（可能不是由本应用启动的）。点「重启远端」换一个新进程即可。'))
+  }
+  // The outcome of a host-key decision, in colour: an accepted key reads as
+  // success, a cancelled one as a warning, a failed reconnect as an error.
+  // Only while the session is in `error`: a verdict outlives neither a
+  // disconnect nor a successful connect (the main process nulls it then too).
+  if (session.hostKeyResult != null && session.phase === 'error') {
+    lines.push(el('div', { className: 'banner', 'data-kind': session.hostKeyResult.kind }, session.hostKeyResult.text))
   }
   box.append(...lines)
 }
@@ -490,7 +532,7 @@ function renderInstall(config, session) {
         record.outcome === 'ok'
           ? (session?.phase === 'ready'
             ? '安装完成。远端 DSH 正在运行旧版本，「重启远端」后才会用上新装的 DSH 和插件。'
-            : '安装完成，现在可以回到「会话」连接了。首次启动会自动创建 profile，约需 1–3 分钟。')
+            : '安装完成，现在可以回到「状态」连接了。首次启动会自动创建 profile，约需 1–3 分钟。')
           : '安装在上面标红的步骤失败，之前完成的步骤已保留。看输出排查后，重新「检查服务器」再装即可，已完成的部分会被跳过。'))
     } else {
       const start = el('button', { type: 'button', className: 'btn primary', disabled: running || busy !== '' }, running ? '安装中…' : '开始安装')
@@ -603,6 +645,11 @@ function applyState(next) {
     seededFor = null
     if (selected === NEW) showPage('settings')
   }
+  // A host-key decision is in progress or just landed: an older action's red
+  // note ("the host key … is not trusted yet") is now stale and misleading.
+  const hostKeyActive = Object.values(state.sessions ?? {})
+    .some((session) => session?.hostKeyFeedback === 'waiting' || session?.hostKeyFeedback === 'reconnecting')
+  if (hostKeyActive) showNote('', '')
   seedForm()
   render()
 }
@@ -636,8 +683,11 @@ const idOf = () => current().config?.id
 
 $('btn-connect').addEventListener('click', () => {
   void run('connect', () => api.connect(idOf())).then((reply) => {
-    const phase = current().session?.phase
-    if (reply.ok && phase === 'error') showNote('error', current().session.message)
+    const session = current().session
+    // A host-key prompt or its verdict is shown by the panel itself; repeating
+    // the raw SSH error as a red note is exactly the stale banner reported.
+    const explained = (session?.hostKeyFeedback ?? null) !== null || session?.hostKeyResult != null
+    if (reply.ok && session?.phase === 'error' && !explained) showNote('error', session.message)
   })
 })
 $('btn-disconnect').addEventListener('click', () => { void run('disconnect', () => api.disconnect(idOf())) })

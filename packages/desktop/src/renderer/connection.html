@@ -26,7 +26,7 @@
       <div class="content">
         <header class="header">
           <div class="tabs" role="tablist" id="tabs">
-            <button type="button" class="tab" role="tab" data-page="session">会话</button>
+            <button type="button" class="tab" role="tab" data-page="session">状态</button>
             <button type="button" class="tab" role="tab" data-page="server">服务器</button>
             <button type="button" class="tab" role="tab" data-page="install">安装与升级</button>
             <button type="button" class="tab" role="tab" data-page="settings">连接设置</button>
@@ -41,9 +41,10 @@
         </header>
 
         <div class="options">
-          <!-- 会话 -->
+          <!-- 状态 -->
           <section class="page" data-page="session">
             <h2 class="heading"><span id="session-name"></span> <span class="chip" id="chip" data-phase="idle">未连接</span></h2>
+            <p class="hint" id="session-target"></p>
             <p class="intro" id="destination"></p>
             <div class="banner" data-kind="warn" id="sandbox-warning" hidden>应用正以 --no-sandbox 运行：远端页面仍启用了上下文隔离、禁用了 Node，但没有进程沙箱。请改用 start-desktop.cmd 启动（首次先运行 setup-electron-runtime.cmd）。</div>
             <p class="msg" id="message"></p>

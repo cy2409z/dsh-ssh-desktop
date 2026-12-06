@@ -33,6 +33,7 @@ import { Attention } from './attention.js'
 import { ConnectionManager } from './connections.js'
 import { contextMenuItems, installApplicationMenu, messages, nativeEditItems, popupAt } from './menus.js'
 import { FileLog } from './file-log.js'
+import { HostKeyFeedback, decideHostKey } from './host-key-feedback.js'
 import { Installer } from './installer.js'
 import { TITLEBAR_HEIGHT, isConnectionWindowCaller, isMenuRequest, partitionFor } from './policy.js'
 import { RemoteViews } from './remote-views.js'
@@ -190,6 +191,11 @@ let manager
 let remoteViews
 /** @type {Attention} */
 let attention
+/** @type {HostKeyFeedback} */
+let hostKeyFeedback
+/** What the last host-key decision was, kept until the next connect or a removal. */
+/** @type {Map<string, { kind: 'warn' | 'error', text: string }>} */
+const hostKeyResults = new Map()
 /** @type {Installer} */
 let installer
 /** @type {BrowserWindow | undefined} */
@@ -203,6 +209,7 @@ async function start() {
   fileLog.write('app', `start: dsh-ssh-desktop ${app.getVersion()}${dev ? ' (development)' : ''} · Electron ${process.versions.electron} · ${process.platform} ${process.getSystemVersion()}`)
   const store = createStore({ dir: app.getPath('userData') })
   const vault = new SecretVault(app.getPath('userData'))
+  hostKeyFeedback = new HostKeyFeedback(() => { pushState() })
   manager = new ConnectionManager({
     store,
     secrets: vault,
@@ -232,7 +239,11 @@ async function start() {
     trace,
   })
   manager.on('task', (id, task) => { attention.task(id, nameOf(id), task) })
-  manager.on('hostkey', (id, offer) => { void confirmHostKey(id, offer) })
+  manager.on('hostkey', (id, offer) => {
+    // A fresh offer makes the previous verdict stale.
+    hostKeyResults.delete(id)
+    void confirmHostKey(id, offer)
+  })
 
   installApplicationMenu()
   remoteViews = new RemoteViews({
@@ -264,6 +275,7 @@ async function start() {
   })
   manager.on('change', () => { pushState() })
   manager.on('ready', (id) => {
+    if (hostKeyFeedback.get(id) === 'reconnecting') hostKeyFeedback.set(id, 'connected')
     trace(`ready ${id}`)
     remoteViews.onReady(id)
   })
@@ -588,18 +600,55 @@ async function confirmHostKey(id, offer) {
     cancelId: 1,
     noLink: true,
   }
-  hostKeyPrompt = (mainWindow === undefined
-    ? dialog.showMessageBox(options)
-    : dialog.showMessageBox(mainWindow, options)).catch(() => ({ response: 1 }))
-  const { response } = await hostKeyPrompt
-  hostKeyPrompt = undefined
-  if (response !== 0) {
-    fileLog.write(name, `host key not accepted: ${where} ${offer.fingerprint}`)
-    return
+  const decision = await decideHostKey({
+    id,
+    ask: async () => {
+      hostKeyPrompt = (mainWindow === undefined
+        ? dialog.showMessageBox(options)
+        : dialog.showMessageBox(mainWindow, options)).catch(() => ({ response: 1 }))
+      try {
+        return (await hostKeyPrompt).response
+      } finally {
+        hostKeyPrompt = undefined
+      }
+    },
+    trust: () => {
+      manager.trustHostKey(id, offer.fingerprint)
+      fileLog.write(name, `host key trusted: ${where} ${offer.fingerprint}`)
+    },
+    reconnect: async () => {
+      await reconnect(id)
+      return manager.snapshot(id).phase === 'ready'
+    },
+    feedback: hostKeyFeedback,
+  })
+  switch (decision) {
+    case 'cancelled':
+      fileLog.write(name, `host key not accepted: ${where} ${offer.fingerprint}`)
+      showHostKeyResult(id, 'warn', '未接受服务器指纹，连接已取消')
+      break
+    case 'connected':
+      // The user asked for this connection, and the confirmation was the last
+      // thing standing in its way: show the harness, exactly as a connect that
+      // needed no prompt would.
+      remoteViews.open(id)
+      closeManager()
+      break
+    case 'trust-error':
+      showHostKeyResult(id, 'error', '无法保存服务器指纹，请检查本机数据目录权限后重试')
+      break
+    case 'reconnect-error':
+      showHostKeyResult(id, 'error', '指纹已确认，但重新连接没有成功，请到「诊断日志」里看原因后重试')
+      break
   }
-  manager.trustHostKey(id, offer.fingerprint)
-  fileLog.write(name, `host key trusted: ${where} ${offer.fingerprint}`)
-  await reconnect(id)
+}
+
+/** @param {string} id @param {'warn' | 'error'} kind @param {string} text */
+function showHostKeyResult(id, kind, text) {
+  if (manager.list().some((config) => config.id === id)) {
+    hostKeyResults.set(id, { kind, text })
+    pushState()
+  }
 }
 
 function showAbout() {
@@ -695,8 +744,13 @@ async function reconnect(id) {
 function fullState() {
   const sessions = {}
   for (const config of manager.list()) {
+    const snap = manager.snapshot(config.id)
     sessions[config.id] = {
-      ...manager.snapshot(config.id),
+      ...snap,
+      hostKeyFeedback: hostKeyFeedback.get(config.id),
+      // A verdict explains an attempt that failed; once the session leaves
+      // `error` (it got ready, or was disconnected) it is stale, not history.
+      hostKeyResult: snap.phase === 'error' ? (hostKeyResults.get(config.id) ?? null) : null,
       window: remoteViews.info(config.id),
       destination: destinations.get(config.target) ?? null,
       installing: installer.running.has(config.id),
@@ -805,6 +859,9 @@ function knownId(id) {
  * @param {string} id
  */
 async function connectAndShow(id) {
+  // A new attempt supersedes the last host-key verdict (cancelled, failed, …);
+  // the connect that follows pushes the state, so no extra push here.
+  hostKeyResults.delete(id)
   await manager.connect(id)
   if (manager.snapshot(id).phase !== 'ready') return
   remoteViews.open(id)
@@ -833,6 +890,8 @@ function registerIpc() {
   handle('dsh:remove', async (id) => {
     const known = knownId(id)
     await manager.remove(known)
+    hostKeyFeedback.clear(known)
+    hostKeyResults.delete(known)
     remoteViews.close(known)
     attention.forget(known)
     // Its login cookie and page storage go with it.
