@@ -19,7 +19,7 @@
   --input: rgb(255 255 255);
   --hover: rgba(38 49 72 / 6%);
   --nav-hover: rgb(241 243 245);
-  --nav-active: rgb(235 238 242);
+  --nav-active: rgb(230 233 238);
   --primary: rgb(15 17 21);
   --primary-hover: rgb(67 69 74);
   --on-primary: rgb(255 255 255);
@@ -33,6 +33,9 @@
   --radius-md: 12px;
   --radius-sm: 8px;
   --menu-fill: rgba(248 249 250 / 58%);
+  --card: rgb(247 248 250);
+  --card-hover: rgb(241 243 245);
+  --thumb: rgba(0 0 0 / 20%);
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, ui-monospace, "SFMono-Regular", Menlo, monospace;
   color-scheme: light;
@@ -52,7 +55,7 @@
     --input: rgb(35 35 36);
     --hover: rgba(255 255 255 / 8%);
     --nav-hover: rgb(53 54 56);
-    --nav-active: rgb(67 69 74);
+    --nav-active: rgb(72 74 79);
     --primary: rgb(249 250 251);
     --primary-hover: rgb(235 238 242);
     --on-primary: rgb(15 17 21);
@@ -62,6 +65,9 @@
     --err: rgb(248 113 113);
     --shadow: 0 0 0 .5px rgba(255 255 255 / 8%), 0 3px 8px 0 rgba(0 0 0 / 20%), 0 0 20px 0 rgba(0 0 0 / 25%);
     --menu-fill: rgba(67 69 74 / 45%);
+    --card: rgb(52 53 56);
+    --card-hover: rgb(59 60 64);
+    --thumb: rgba(255 255 255 / 22%);
     color-scheme: dark;
   }
 }
@@ -106,6 +112,25 @@ body {
   box-shadow: var(--shadow);
   animation: rise .18s ease-out;
 }
+
+/* Thin, trackless scrollbars for the panel's three scrolling areas. The system
+   bar is 15px wide and draws arrow buttons top and bottom, which crowds the
+   rounded column edges (and pokes out of the panel's corner); these are drawn
+   instead: a 10px transparent track, a 6px rounded thumb, no buttons. */
+.nav-list::-webkit-scrollbar,
+.options::-webkit-scrollbar,
+.log::-webkit-scrollbar { width: 10px; height: 10px; }
+.nav-list::-webkit-scrollbar-track,
+.options::-webkit-scrollbar-track,
+.log::-webkit-scrollbar-track { background: transparent; }
+.nav-list::-webkit-scrollbar-thumb,
+.options::-webkit-scrollbar-thumb,
+.log::-webkit-scrollbar-thumb {
+  background: var(--thumb);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+}
 .panel:focus { outline: none; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.99); } }
@@ -149,6 +174,16 @@ body {
 .nav-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nav-section { padding: 0 12px; margin-bottom: -12px; font-size: 12px; line-height: 18px; color: var(--label-3); }
 .nav-cell[aria-selected='true'] { background: var(--nav-active); }
+/*
+ * Every saved server is a card on the column's own fill, so a list of several
+ * reads as separate things; the selected one steps down to the column grey.
+ * "Add server" stays flat against the background — it is an action, not a
+ * server. Order matters: hover, then selected, so a selected card keeps its
+ * grey while the pointer is on it.
+ */
+.nav-cell.server-cell { background: var(--card); }
+.nav-cell.server-cell:hover { background: var(--card-hover); }
+.nav-cell.server-cell[aria-selected='true'] { background: var(--nav-active); }
 .nav-add { color: var(--label-2); margin-top: -14px; }
 .nav-add[aria-selected='true'] { color: var(--label-1); }
 .nav-badge { flex: none; font-size: 11px; line-height: 16px; color: var(--label-3); }
@@ -211,11 +246,30 @@ body {
 .options {
   flex: 1;
   min-height: 0;
-  padding: 0 24px 24px;
+  /* Inset from the panel's right and bottom edges, so the scrollbar track ends
+     inside the 28px corner instead of being clipped by it; the paddings are
+     reduced by the same amounts, so the content sits where it always did. */
+  margin: 0 10px 10px 0;
+  padding: 0 14px 14px 24px;
   overflow-y: auto;
 }
 .page { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
 .page-fill { height: 100%; }
+
+/* The manager with no servers at all: the right column says the one thing there
+   is to do, centred on the panel rather than on the space under the header. */
+.empty-state {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0 24px 64px;
+  color: var(--label-3);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
 
 .heading {
   margin: 0;

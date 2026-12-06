@@ -343,6 +343,9 @@ function select(id) {
 function render() {
   renderServers()
   const isNew = selected === NEW
+  // Nothing selected means the list is empty: no tabs, no pages, no blank form —
+  // just the one line pointing at "添加服务器".
+  const nothing = selected === null
   const { config, session } = current()
   const attach = config?.mode === 'attach'
   for (const tab of document.querySelectorAll('.tab')) {
@@ -350,6 +353,9 @@ function render() {
     tab.hidden = (isNew && tab.dataset.page !== 'settings') || (attach && install)
   }
   if (attach && page === 'install') showPage('session')
+  $('tabs').hidden = nothing
+  $('options').hidden = nothing
+  $('empty-state').hidden = !nothing
   $('settings-heading').textContent = isNew ? '添加服务器' : '连接设置'
   $('danger-zone').hidden = isNew
   $('btn-save').textContent = isNew ? '添加' : '保存'
@@ -694,7 +700,8 @@ function renderLog(lines) {
 
 /** Fill the form for the selected server, or with defaults for a new one. */
 function seedForm() {
-  if (state === null || seededFor === selected) return
+  // Nothing selected (no servers yet): leave the form alone.
+  if (state === null || selected === null || seededFor === selected) return
   seededFor = selected
   const { config, session } = current()
   const port = state.freePort ?? 3080
@@ -730,11 +737,13 @@ function applyState(next) {
   if (next === undefined || next === null) return
   state = next
   const ids = state.connections.map((c) => c.id)
-  // First state, or the selected server is gone: pick the one on screen, else the first.
+  // First state, or the selected server is gone: pick the one on screen, else
+  // the first. With no servers left there is nothing to select — `null` means
+  // exactly that, and the panel shows its empty state instead of a blank form.
+  // An unsaved "add server" form being filled in (NEW) is never taken away.
   if (selected === null || (selected !== NEW && !ids.includes(selected))) {
-    selected = state.active ?? ids[0] ?? NEW
+    selected = state.active ?? ids[0] ?? null
     seededFor = null
-    if (selected === NEW) showPage('settings')
   }
   // A host-key decision is in progress or just landed: an older action's red
   // note ("the host key … is not trusted yet") is now stale and misleading.
